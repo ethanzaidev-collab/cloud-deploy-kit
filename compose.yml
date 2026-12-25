@@ -1,0 +1,126 @@
+# The production-like stack on one machine:  make up
+# Only Caddy (and the test ledger) publish a port, on localhost.
+name: cloud-deploy-kit
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 200
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  proxy:
+    <<: *hardened
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    container_name: cloud-deploy-kit-proxy
+    cap_add: [NET_BIND_SERVICE]  # the binary in this image carries the capability and will not start without it
+    volumes:
+      - ./deploy/local/Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs: [/data, /config]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, --no-check-certificate, "https://localhost:8290/readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    ports: ["127.0.0.1:8290:8290"]
+    networks: [outside, front]
+    depends_on:
+      edge: {condition: service_healthy}
+
+  edge:
+    <<: *hardened
+    build: &services-build
+      context: .
+      dockerfile: images/services/Dockerfile
+      target: edge
+      args: {APP_REPO: "${APP_REPO:?use make, or pass --env-file deploy/pins.env}", APP_COMMIT: "${APP_COMMIT:?}"}
+    image: cloud-deploy-kit-edge:local
+    container_name: cloud-deploy-kit-edge
+    mem_limit: 192m
+    environment:
+      EDGE_PUBLIC_ORIGIN: https://localhost:8290
+      EDGE_CLIENT_HEADER: X-Client-Address
+      EDGE_TRUSTED_PROXIES: 172.29.82.0/28
+      EDGE_MESSAGE_BURST: ${EDGE_MESSAGE_BURST:-30}
+      EDGE_MESSAGES_PER_SECOND: ${EDGE_MESSAGES_PER_SECOND:-0.5}
+    networks: [front, inside]
+    depends_on:
+      app: {condition: service_healthy}
+      gate: {condition: service_healthy}
+
+  app:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: images/app/Dockerfile
+      args: {APP_REPO: "${APP_REPO:?}", APP_COMMIT: "${APP_COMMIT:?}"}
+    image: cloud-deploy-kit-app:local
+    container_name: cloud-deploy-kit-app
+    mem_limit: 768m
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes: ["audit:/var/audit"]
+    networks: [inside]
+
+  gate:
+    <<: *hardened
+    build:
+      <<: *services-build
+      target: gate
+    image: cloud-deploy-kit-gate:local
+    container_name: cloud-deploy-kit-gate
+    mem_limit: 256m
+    environment:
+      GATE_MODE: ${GATE_MODE:-auto}
+      GATE_DAILY_LIMIT_USD: ${GATE_DAILY_LIMIT_USD:-1}
+      GATE_MONTHLY_LIMIT_USD: ${GATE_MONTHLY_LIMIT_USD:-10}
+      GATE_LEDGER_ENDPOINT: http://ledger:8000
+      GATE_LEDGER_TABLE: cloud-deploy-kit-ledger
+      # A name of its own, so that a key exported in your shell for other work is never picked up here.
+      ANTHROPIC_API_KEY: ${DEMO_ANTHROPIC_API_KEY:-}
+      AWS_REGION: eu-central-1
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+    networks: [inside, provider]
+    depends_on:
+      ledger-table: {condition: service_completed_successfully}
+
+  ledger:
+    <<: *hardened
+    image: amazon/dynamodb-local:latest@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+    container_name: cloud-deploy-kit-ledger
+    mem_limit: 512m
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb", "-disableTelemetry"]
+    tmpfs: ["/tmp:mode=1777,exec"]  # it unpacks and loads its database library from here
+    networks: [inside]
+
+  ledger-table:
+    <<: *hardened
+    image: cloud-deploy-kit-gate:local
+    container_name: cloud-deploy-kit-ledger-table
+    restart: "no"
+    healthcheck: {disable: true}
+    command: ["python", "-m", "gate.create_table"]
+    environment:
+      GATE_LEDGER_ENDPOINT: http://ledger:8000
+      GATE_LEDGER_TABLE: cloud-deploy-kit-ledger
+      AWS_REGION: eu-central-1
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+    networks: [inside]
+    depends_on: [ledger]
+
+networks:
+  outside: {name: cloud-deploy-kit-outside}
+  front:
+    name: cloud-deploy-kit-front
+    internal: true
+    ipam: {config: [{subnet: 172.29.82.0/28}]}
+  inside: {name: cloud-deploy-kit-inside, internal: true}  # no way out: the application cannot reach the internet
+  provider: {name: cloud-deploy-kit-provider}  # only the gate can
+
+volumes:
+  audit: {name: cloud-deploy-kit-audit}

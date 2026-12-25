@@ -1,0 +1,19 @@
+# Adds a stand-in for the model provider, so the paid path runs end to end without a key or a bill:
+#   make up-fake
+services:
+  gate:
+    environment:
+      ANTHROPIC_API_KEY: not-a-real-key
+      GATE_UPSTREAM_URL: http://fake-provider:8080
+    depends_on:
+      fake-provider: {condition: service_healthy}
+
+  fake-provider:
+    image: cloud-deploy-kit-gate:local
+    container_name: cloud-deploy-kit-fake-provider
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["python", "/srv/fake_provider.py"]
+    volumes: ["./tests/fake_provider.py:/srv/fake_provider.py:ro"]
+    networks: [inside]

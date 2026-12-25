@@ -1,0 +1,27 @@
+# Local working files: never publish these
+AGENTS.md
+CLAUDE.md
+DEV_GUIDE.md
+STATUS.md
+PLAN.md
+.env
+.env.*
+!.env.example
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+# Infrastructure state and variable files can hold secrets
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+# Fetched or generated here
+.tools/
+.app/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+test-results/

@@ -1,0 +1,11 @@
+# Runtime dependencies of ask-your-database for a public deployment.
+# Left out on purpose: openai, mcp and pytest, which the deployed web app never imports.
+# duckdb and sqlglot are pinned to the versions the application itself pins.
+duckdb==2.0.1
+sqlglot==30.41.0
+streamlit==1.69.0
+pandas>=2.0
+pyyaml>=6.0
+python-dotenv>=1.0
+anthropic>=2.25,<3
+pyjwt[crypto]>=2.8

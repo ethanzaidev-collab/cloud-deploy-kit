@@ -1,0 +1,8 @@
+# Runtime dependencies of the edge and the gate.
+starlette
+fastapi
+uvicorn
+httpx
+websockets
+boto3
+prometheus-client

@@ -1,0 +1,66 @@
+"""Settings of the edge, read once at start-up."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from .clients import Network
+
+
+@dataclass(frozen=True)
+class Config:
+    public_origin: str  # what a visitor's browser calls this site, such as https://localhost:8290
+    app_host: str = "app"
+    app_port: int = 8501
+    gate_url: str = "http://gate:8080"
+    client_header: str = ""  # set by our own proxy; empty means "use the peer address"
+    trusted_proxies: tuple[Network, ...] = ()
+    http_burst: int = 300  # opening the page loads around a hundred files
+    http_per_second: float = 10.0
+    ws_per_source: int = 6
+    ws_total: int = 200
+    message_burst: int = 30
+    messages_per_second: float = 0.5
+    max_message: int = 65_536
+    idle_s: float = 900.0
+
+    def __post_init__(self) -> None:
+        parts = urlsplit(self.public_origin)
+        if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query:
+            raise ValueError("EDGE_PUBLIC_ORIGIN must look like https://host or https://host:port")
+
+    @property
+    def public_host(self) -> str:
+        return urlsplit(self.public_origin).netloc
+
+    @property
+    def secure(self) -> bool:
+        return self.public_origin.startswith("https://")
+
+
+def from_env(env: Mapping[str, str] | None = None) -> Config:
+    env = os.environ if env is None else env
+    networks = tuple(ipaddress.ip_network(n.strip()) for n in env.get("EDGE_TRUSTED_PROXIES", "").split(",") if n.strip())
+    header = env.get("EDGE_CLIENT_HEADER", "").strip().lower()
+    if header and not networks:
+        raise ValueError("EDGE_CLIENT_HEADER needs EDGE_TRUSTED_PROXIES, or anyone could write their own address")
+    return Config(
+        public_origin=env["EDGE_PUBLIC_ORIGIN"].rstrip("/"),
+        app_host=env.get("EDGE_APP_HOST", "app"),
+        app_port=int(env.get("EDGE_APP_PORT", "8501")),
+        gate_url=env.get("EDGE_GATE_URL", "http://gate:8080").rstrip("/"),
+        client_header=header,
+        trusted_proxies=networks,
+        http_burst=int(env.get("EDGE_HTTP_BURST", "300")),
+        http_per_second=float(env.get("EDGE_HTTP_PER_SECOND", "10")),
+        ws_per_source=int(env.get("EDGE_WS_PER_SOURCE", "6")),
+        ws_total=int(env.get("EDGE_WS_TOTAL", "200")),
+        message_burst=int(env.get("EDGE_MESSAGE_BURST", "30")),
+        messages_per_second=float(env.get("EDGE_MESSAGES_PER_SECOND", "0.5")),
+        max_message=int(env.get("EDGE_MAX_MESSAGE_BYTES", "65536")),
+        idle_s=float(env.get("EDGE_IDLE_SECONDS", "900")),
+    )

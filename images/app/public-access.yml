@@ -1,0 +1,30 @@
+# Access policy of the public demo. It is the application's own demo policy (semantic/access.yml at
+# the pinned commit) with one right removed: no role may read the audit log. Every visitor starts
+# as the same demo user, so with that right each of them could read what all the others asked.
+version: 1
+
+# Used when no user id is given (for example the MCP server started without ASKDB_USER).
+# Remove this line to refuse anonymous use.
+default_user: ana@shop.example
+
+roles:
+  analyst:
+    description: Full read access to the exposed tables.
+
+  regional_manager:
+    description: Sees only customers in their own countries, and only those customers' orders.
+    # A filter on a table also limits every table that looks it up: here orders and order_items.
+    # {{countries}} is filled from the user's attributes and written in as a quoted list.
+    row_filters:
+      customers: "customers.country IN {{countries}}"
+
+  support_agent:
+    description: Looks up orders. Customer names, prices and discounts are hidden, and so is every metric built on them.
+    deny_columns: [customers.name, order_items.unit_price, order_items.discount, products.unit_price]
+    free_sql: false
+
+users:
+  ana@shop.example: {role: analyst}
+  maria@shop.example: {role: regional_manager, attributes: {countries: [Germany, France]}}
+  ken@shop.example: {role: regional_manager, attributes: {countries: [Japan, Singapore]}}
+  sam@shop.example: {role: support_agent}

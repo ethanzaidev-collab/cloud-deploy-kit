@@ -1,0 +1,6 @@
+*
+!requirements/*.lock
+!services
+!images/app/public-access.yml
+!tests/fake_provider.py
+**/__pycache__

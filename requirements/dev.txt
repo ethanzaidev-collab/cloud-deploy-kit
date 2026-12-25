@@ -1,0 +1,12 @@
+# Tests and linting on the host. The images do not use this file.
+boto3==1.45.8
+fastapi==0.168.4
+httpx==0.29.0
+hypothesis==6.179.0
+playwright==1.66.1
+prometheus_client==0.27.0
+pytest==9.2.0
+ruff==0.17.8
+starlette==1.11.2
+uvicorn==0.58.0
+websockets==17.4

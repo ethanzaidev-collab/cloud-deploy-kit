@@ -1,0 +1,18 @@
+# Stands in for CloudFront and the load balancer: ends TLS and names the visitor's address.
+{
+	admin off
+	skip_install_trust
+}
+https://localhost:8290 {
+	tls internal
+	encode gzip
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy edge:8000 {
+		# Overwrites whatever the visitor sent under this name.
+		header_up X-Client-Address {remote_host}
+	}
+	header -Server
+	header -Via
+}
