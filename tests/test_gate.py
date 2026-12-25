@@ -5,7 +5,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -386,15 +390,17 @@ def test_every_log_line_about_a_call_names_its_trace(capsys):
 
 
 def test_every_counter_an_alarm_watches_exists_from_the_start():
-    """Otherwise its first event looks like no change, and the alarm stays silent."""
-    import re
-    from pathlib import Path
+    """Otherwise its first event looks like no change, and the alarm stays silent.
 
-    from prometheus_client import generate_latest
-
-    text = generate_latest().decode()
-    rules = (Path(__file__).parent.parent / "deploy/local/alerts.yml").read_text()
-    for name in set(re.findall(r"increase\((gate_\w+)", rules)):
+    Asked in a process of its own: in this one, other tests have counted already.
+    """
+    root = Path(__file__).resolve().parent.parent
+    program = "import gate.app, prometheus_client; print(prometheus_client.generate_latest().decode())"
+    env = {"PYTHONPATH": f"{root / 'services'}:{root / '.app'}"}
+    text = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, check=True, env=env).stdout
+    watched = set(re.findall(r"increase\((gate_\w+)", (root / "deploy/local/alerts.yml").read_text()))
+    assert len(watched) >= 3
+    for name in watched:
         assert re.search(rf"^{name}[ {{]", text, re.M), name
     for reason in ("daily", "monthly"):
         assert f'gate_replies_total{{outcome="offline_{reason}_budget"}}' in text
