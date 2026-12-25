@@ -202,6 +202,18 @@ def test_money_comes_back_only_when_the_call_was_surely_not_billed(provider, kep
     assert len(provider.requests) == 1
 
 
+def test_the_key_does_not_follow_a_redirect():
+    class Moved(Provider):
+        async def __call__(self, request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            return httpx.Response(307, headers={"location": "https://elsewhere.example/v1/messages"})
+
+    provider = Moved()
+    (reply,) = Gate(config(), provider).ask(question())
+    assert reply.status_code == 502
+    assert [r.url.host for r in provider.requests] == ["api.anthropic.com"]
+
+
 @pytest.mark.parametrize(
     "usage", [None, {}, {"input_tokens": 1}, {"input_tokens": -5, "output_tokens": 1}, {"input_tokens": "9", "output_tokens": 1}, {"input_tokens": True, "output_tokens": 1}]
 )
