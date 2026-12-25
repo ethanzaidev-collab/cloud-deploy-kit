@@ -90,6 +90,7 @@ class FakeStreamlit:
         self.received: list[bytes] = []
         self.headers: dict[str, str] = {}
         self.paths: list[str] = []
+        self.mode = "live"
 
     def app(self) -> Starlette:
         async def page(request):
@@ -113,7 +114,7 @@ class FakeStreamlit:
                     await ws.send_bytes(b"echo:" + data)
 
         async def status(_):
-            return JSONResponse({"mode": "live", "reason": None, "used_today": 0.25, "internal": "LEAK"})
+            return JSONResponse({"mode": self.mode, "reason": None, "used_today": 0.25, "internal": "LEAK"})
 
         return Starlette(routes=[Route("/status", status), Route("/healthz", page), WebSocketRoute("/_stcore/stream", stream), Route("/{p:path}", page, methods=["GET", "POST"])])
 
@@ -158,6 +159,7 @@ def test_a_browser_session_passes_through_unchanged():
             assert inner.headers["host"] == "demo.example" and inner.headers["origin"] == ORIGIN
             assert inner.headers["cookie"] == "_streamlit_xsrf=t"
             assert "x-client-address" not in inner.headers
+            assert len(inner.headers["x-session"]) == 32
 
     asyncio.run(run())
 
@@ -295,6 +297,20 @@ def test_http_requests_have_a_limit_per_source():
     asyncio.run(run())
 
 
+def test_an_office_behind_one_address_can_open_the_page_together():
+    """One page is well over a hundred files. Counting them like other requests left visitors with half a page."""
+
+    async def run():
+        async with stack() as (_, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers={"x-client-address": "203.0.113.1"}) as web:
+            for _ in range(10):
+                assert (await web.get("/")).status_code == 200
+                codes = {(await web.get(f"/static/js/{number}.js")).status_code for number in range(150)}
+                assert codes == {200}
+            assert 429 in {(await web.get("/")).status_code for _ in range(400)}
+
+    asyncio.run(run())
+
+
 def test_when_the_application_is_down_the_visitor_gets_a_sentence_and_the_balancer_a_no():
     async def run():
         settings = Config(ORIGIN, "127.0.0.1", 9, "http://127.0.0.1:9")
@@ -321,3 +337,29 @@ def test_the_log_has_no_addresses(capsys):
     events = [json.loads(line)["event"] for line in written.splitlines()]
     assert "request" in events and "socket_closed" in events
     assert "203.0.113.77" not in written and "private" not in written
+
+
+def test_the_switch_closes_the_page_and_open_visits(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr("edge.app.time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+
+    async def run():
+        async with stack() as (inner, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web, visit(port) as ws:
+            await ws.send(b"before")
+            assert await ws.recv() == b"echo:before"
+            inner.mode = "paused"
+            now[0] += 10  # the edge asks the gate every few seconds, not for every message
+            page = await web.get("/")
+            assert page.status_code == 503 and "switched off" in page.text and "content-security-policy" in page.headers
+            await ws.send(b"after")
+            await asyncio.wait_for(ws.wait_closed(), 3)
+            assert inner.received == [b"before"]
+            with pytest.raises(websockets.exceptions.InvalidStatus):
+                async with visit(port):
+                    pass
+            assert (await web.get("/healthz")).status_code == 200
+            inner.mode = "live"
+            now[0] += 10
+            assert (await web.get("/")).status_code == 200
+
+    asyncio.run(run())

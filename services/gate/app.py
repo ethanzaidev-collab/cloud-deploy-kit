@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
-import re
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -15,13 +15,14 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from prometheus_client import Counter, Gauge, start_http_server
+from prometheus_client import Counter, Gauge, Histogram, start_http_server
 
 from common.logs import log
+from common.trace import Span, span
 
 from .config import Config, from_env
-from .ledger import DynamoLedger, Ledger, LedgerUnavailable, MemoryLedger, Verdict, dynamo_client
-from .offline import as_message, offline_text
+from .ledger import DynamoLedger, Ledger, LedgerUnavailable, MemoryLedger, Spent, Verdict, dynamo_client
+from .offline import REASONS, as_message, offline_text
 from .pricing import NANO, PRICES, actual_cost, worst_case
 from .request import Refused, parse
 
@@ -29,13 +30,21 @@ REPLIES = Counter("gate_replies_total", "Replies by outcome", ["outcome"])
 COST = Counter("gate_cost_usd_total", "Cost of finished paid calls as booked")
 SPENT = Gauge("gate_spent_usd", "Booked in the current period, calls in flight included", ["period"])
 LIMIT = Gauge("gate_limit_usd", "The configured limit", ["period"])
+PROVIDER = Histogram("gate_provider_seconds", "How long the model provider took", buckets=(0.5, 1, 2, 4, 8, 15, 30, 60))
 LEDGER_ERRORS = Counter("gate_ledger_errors_total", "Ledger operations that failed", ["operation"])
 OVER_RESERVATION = Counter("gate_over_reservation_total", "Calls that cost more than was set aside; must stay at zero")
 
 # The provider refused these before doing any work. After any other failure the call may have been
 # billed, so its reservation stays booked.
 NOT_BILLED = {400, 401, 403, 404, 413, 422, 429, 529}
-_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+BUDGET_EVERY_S = 60
+
+# Prometheus sees growth only between two readings. A counter that first appears with a 1 looks as
+# if nothing had happened, and the alarm for the first time a budget runs out would never be sent.
+for _outcome in ("paid", "refused", "upstream_error", *(f"offline_{reason}" for reason in REASONS)):
+    REPLIES.labels(_outcome)
+for _operation in ("reserve", "settle", "read"):
+    LEDGER_ERRORS.labels(_operation)
 
 
 def _error(status: int, kind: str, message: str) -> JSONResponse:
@@ -67,30 +76,59 @@ def create_app(
     LIMIT.labels("day").set(config.daily_limit / NANO)
     LIMIT.labels("month").set(config.monthly_limit / NANO)
 
+    async def read_budget() -> tuple[Spent, bool]:
+        spent, paused = await asyncio.gather(asyncio.to_thread(book.spent, clock()), asyncio.to_thread(book.paused))
+        SPENT.labels("day").set(spent.day / NANO)
+        SPENT.labels("month").set(spent.month / NANO)
+        return spent, paused
+
+    async def report_budget() -> None:
+        """A regular line that alarms can be built on, also while nobody is asking anything."""
+        while True:
+            try:
+                spent, paused = await read_budget()
+                used = max(spent.day / max(config.daily_limit, 1), spent.month / max(config.monthly_limit, 1))
+                log("budget", service="gate", day_usd=spent.day / NANO, month_usd=spent.month / NANO, used_percent=round(100 * used, 1), paused=paused)
+            except LedgerUnavailable as err:
+                LEDGER_ERRORS.labels("read").inc()
+                log("ledger_unreadable", service="gate", level="error", error=str(err))
+            await asyncio.sleep(BUDGET_EVERY_S)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         log("started", service="gate", offline=config.offline, models=sorted(config.models))
+        reporter = asyncio.create_task(report_budget())
         yield
+        reporter.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reporter
         await upstream.aclose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-    def offline(call: Any, reason: str, request_id: str) -> JSONResponse:
+    def offline(call: Any, reason: str) -> JSONResponse:
         REPLIES.labels(f"offline_{reason}").inc()
-        log("answered_offline", service="gate", request_id=request_id, reason=reason)
+        log("answered_offline", service="gate", reason=reason)
         return JSONResponse(as_message(offline_text(call.system, call.user, reason), call.model), headers={"x-gate-mode": "offline"})
 
-    async def settle(call_id: str, actual: int, request_id: str) -> None:
+    async def settle(call_id: str, actual: int) -> None:
         try:
-            await asyncio.to_thread(book.settle, call_id, actual)
+            with span("ledger settle", "gate"):
+                await asyncio.to_thread(book.settle, call_id, actual)
         except LedgerUnavailable as err:
             LEDGER_ERRORS.labels("settle").inc()
-            log("settle_failed", service="gate", level="error", request_id=request_id, error=str(err), kept="reservation")
+            log("settle_failed", service="gate", level="error", error=str(err), kept="reservation")
 
     @app.post("/v1/messages")
     async def messages(request: Request) -> Response:
-        given = request.headers.get("x-request-id", "")
-        request_id = given if _ID.fullmatch(given) else uuid.uuid4().hex
+        with span("model call", "gate", request.headers.get("traceparent")) as this:
+            response = await handle(request, this)
+            this.facts["status"] = response.status_code
+            this.facts["mode"] = response.headers.get("x-gate-mode")
+            this.failed = response.status_code >= 400
+            return response
+
+    async def handle(request: Request, this: Span) -> Response:
         raw = bytearray()
         async for chunk in request.stream():
             raw += chunk
@@ -101,42 +139,44 @@ def create_app(
             call = parse(bytes(raw), config)
         except Refused as err:
             REPLIES.labels("refused").inc()
-            log("refused", service="gate", level="warning", request_id=request_id, problem=str(err))
+            log("refused", service="gate", level="warning", problem=str(err))
             return _error(400, "invalid_request_error", str(err))
         if config.offline:
-            return offline(call, "no_key", request_id)
+            return offline(call, "no_key")
 
         price, body = PRICES[call.model], call.body()
         reserved, call_id = worst_case(price, len(body), call.max_tokens), uuid.uuid4().hex
         try:
-            verdict = await asyncio.to_thread(book.reserve, call_id, reserved, clock())
+            with span("ledger reserve", "gate", usd=reserved / NANO):
+                verdict = await asyncio.to_thread(book.reserve, call_id, reserved, clock())
         except LedgerUnavailable as err:
             LEDGER_ERRORS.labels("reserve").inc()
-            log("reserve_failed", service="gate", level="error", request_id=request_id, error=str(err))
-            return offline(call, "ledger_unavailable", request_id)
+            log("reserve_failed", service="gate", level="error", error=str(err))
+            return offline(call, "ledger_unavailable")
         if verdict is not Verdict.OK:
-            return offline(call, verdict.value, request_id)
+            return offline(call, verdict.value)
 
         # From here on the money is booked. Nothing below may give it back unless it is certain
         # that the call was not billed or what it cost.
         headers = {"x-api-key": config.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
         try:
-            reply = await upstream.post("/v1/messages", content=body, headers=headers)
+            with span("model provider", "gate", model=call.model, bytes=len(body)), PROVIDER.time():
+                reply = await upstream.post("/v1/messages", content=body, headers=headers)
         except httpx.ConnectError:
-            await settle(call_id, 0, request_id)  # the request never left
+            await settle(call_id, 0)  # the request never left
             REPLIES.labels("upstream_error").inc()
-            log("upstream_unreachable", service="gate", level="error", request_id=request_id)
+            log("upstream_unreachable", service="gate", level="error")
             return _error(502, "api_error", "the model provider could not be reached")
         except httpx.HTTPError as err:
             REPLIES.labels("upstream_error").inc()
-            log("upstream_failed", service="gate", level="error", request_id=request_id, error=type(err).__name__, kept="reservation")
+            log("upstream_failed", service="gate", level="error", error=type(err).__name__, kept="reservation")
             return _error(502, "api_error", "the model provider did not answer")
         if reply.status_code != 200:
             if reply.status_code in NOT_BILLED:
-                await settle(call_id, 0, request_id)
+                await settle(call_id, 0)
             REPLIES.labels("upstream_error").inc()
             # The provider's message stays in here: it can name the account.
-            log("upstream_refused", service="gate", level="error", request_id=request_id, status=reply.status_code)
+            log("upstream_refused", service="gate", level="error", status=reply.status_code)
             return _error(502, "api_error", "the model provider refused the request")
         try:
             message = reply.json()
@@ -144,19 +184,20 @@ def create_app(
             message = None
         cost = actual_cost(price, message.get("usage") if isinstance(message, dict) else None)
         if cost is None:
-            log("usage_missing", service="gate", level="error", request_id=request_id, kept="reservation")
+            log("usage_missing", service="gate", level="error", kept="reservation")
             cost = reserved
         else:
             if cost > reserved:
                 OVER_RESERVATION.inc()
-                log("over_reservation", service="gate", level="error", request_id=request_id, reserved=reserved, cost=cost)
-            await settle(call_id, cost, request_id)
+                log("over_reservation", service="gate", level="error", reserved=reserved, cost=cost)
+            await settle(call_id, cost)
         COST.inc(cost / NANO)
         if not isinstance(message, dict):
             REPLIES.labels("upstream_error").inc()
             return _error(502, "api_error", "the model provider sent an unreadable reply")
         REPLIES.labels("paid").inc()
-        log("answered", service="gate", request_id=request_id, model=call.model, cost_usd=cost / NANO, reserved_usd=reserved / NANO)
+        this.facts["usd"] = cost / NANO
+        log("answered", service="gate", model=call.model, cost_usd=cost / NANO, reserved_usd=reserved / NANO)
         return Response(json.dumps(message), media_type="application/json", headers={"x-gate-mode": "live"})
 
     # What a typical question sets aside. With less than this left, the next question goes offline.
@@ -164,15 +205,16 @@ def create_app(
 
     @app.get("/status")
     async def status() -> dict[str, Any]:
-        if config.offline:
-            return {"mode": "offline", "reason": "no_key", "used_today": None}
+        quiet = {"mode": "offline", "reason": "no_key" if config.offline else "ledger_unavailable", "used_today": None}
         try:
-            spent = await asyncio.to_thread(book.spent, clock())
+            spent, paused = await read_budget()
         except LedgerUnavailable:
             LEDGER_ERRORS.labels("read").inc()
-            return {"mode": "offline", "reason": "ledger_unavailable", "used_today": None}
-        SPENT.labels("day").set(spent.day / NANO)
-        SPENT.labels("month").set(spent.month / NANO)
+            return quiet
+        if paused:
+            return {"mode": "paused", "reason": "paused", "used_today": None}
+        if config.offline:
+            return quiet
         reason = None
         if spent.day + typical > config.daily_limit:
             reason = Verdict.DAY.value

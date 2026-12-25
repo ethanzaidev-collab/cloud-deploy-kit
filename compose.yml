@@ -61,9 +61,28 @@ services:
     image: cloud-deploy-kit-app:local
     container_name: cloud-deploy-kit-app
     mem_limit: 768m
+    pids_limit: 400
+    cpuset: "0,1"  # as in the cloud, where the libraries inside see one or two processors, not all of this machine's
     tmpfs: ["/tmp:size=64m,mode=1777"]
     volumes: ["audit:/var/audit"]
     networks: [inside]
+
+  archive:
+    <<: *hardened
+    build:
+      <<: *services-build
+      target: archive
+    image: cloud-deploy-kit-archive:local
+    container_name: cloud-deploy-kit-archive
+    mem_limit: 96m
+    stop_grace_period: 15s
+    environment:
+      ARCHIVE_FOLDER: /srv/bucket  # plays the part of the S3 bucket
+      ARCHIVE_EVERY_S: ${ARCHIVE_EVERY_S:-60}
+      ARCHIVE_LINGER_S: "1"
+    volumes: ["audit:/var/audit:ro", "archive:/srv/bucket"]
+    networks: [inside]
+    depends_on: [app]
 
   gate:
     <<: *hardened
@@ -124,3 +143,4 @@ networks:
 
 volumes:
   audit: {name: cloud-deploy-kit-audit}
+  archive: {name: cloud-deploy-kit-archive}

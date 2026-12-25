@@ -11,6 +11,8 @@ import sys
 import time
 from typing import Any
 
+from . import trace
+
 
 def log(event: str, *, service: str, level: str = "info", **fields: Any) -> None:
     line = {
@@ -18,7 +20,10 @@ def log(event: str, *, service: str, level: str = "info", **fields: Any) -> None
         "level": level,
         "service": service,
         "event": event,
-        **fields,
     }
+    span = trace.current()
+    if span is not None:
+        line["trace"] = span.trace
+    line.update(fields)
     sys.stdout.write(json.dumps(line, ensure_ascii=True, default=str) + "\n")
     sys.stdout.flush()

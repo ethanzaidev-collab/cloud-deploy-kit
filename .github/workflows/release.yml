@@ -1,0 +1,96 @@
+name: release
+
+# After a green run of "ci" on main: build once, scan, wait for a person, release, check, undo if
+# needed. The part before the approval has no access to the cloud at all.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release  # one at a time, in order; a second run of the same commit finds nothing to do
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  build:
+    # vars.AWS_RELEASE_ROLE is empty until the cloud part exists, so nothing runs before that.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      vars.AWS_RELEASE_ROLE != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - run: make build tools scan
+      - name: Pack the scanned images
+        run: docker save $(for part in app edge archive gate; do echo "cloud-deploy-kit-$part:local"; done) | gzip > images.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-images
+          path: images.tar.gz
+          retention-days: 3
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: production  # its required reviewer is the approval, and the cloud role accepts no other job
+    permissions:
+      contents: read
+      id-token: write  # exchanged for cloud credentials that last an hour
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-images
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -q "$(grep '^boto3==' requirements/dev.txt)"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_RELEASE_ROLE }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Push the images that were scanned
+        env:
+          REGISTRY: ${{ vars.REGISTRY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          gunzip -c images.tar.gz | docker load
+          for part in app edge archive gate; do
+            image="cloud-deploy-kit/$part"
+            # Tags cannot be overwritten, so a repeated run finds its images there already.
+            if aws ecr describe-images --repository-name "$image" --image-ids "imageTag=$TAG" > /dev/null 2>&1; then
+              echo "$image:$TAG is there already"
+            else
+              docker tag "cloud-deploy-kit-$part:local" "$REGISTRY/$image:$TAG"
+              docker push -q "$REGISTRY/$image:$TAG"
+            fi
+          done
+      - name: Release, and go back if it does not become healthy
+        env:
+          REGISTRY: ${{ vars.REGISTRY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: python deploy/release.py --tag "$TAG"
+      - if: always()
+        run: docker logout "$REGISTRY"
+        env:
+          REGISTRY: ${{ vars.REGISTRY }}

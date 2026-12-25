@@ -25,7 +25,7 @@ MUTANTS = [
     (
         "a failing ledger lets calls through",
         "gate/app.py",
-        '            return offline(call, "ledger_unavailable", request_id)\n        if verdict',
+        '            return offline(call, "ledger_unavailable")\n        if verdict',
         "            verdict = Verdict.OK\n        if verdict",
     ),
     ("money comes back after every provider error", "gate/app.py", "if reply.status_code in NOT_BILLED:", "if True:"),
@@ -39,6 +39,16 @@ MUTANTS = [
     ("other sites may open a session", "edge/app.py", 'if visitor.headers.get("origin") != config.public_origin:', "if False:"),
     ("every path is forwarded", "edge/app.py", 'if not ALLOWED.fullmatch(path) or ".." in path:', "if False:"),
     ("dot-dot is not refused", "edge/app.py", 'if not ALLOWED.fullmatch(path) or ".." in path:', "if not ALLOWED.fullmatch(path):"),
+    ("the switch is not part of the booking", "gate/ledger.py", '"ConditionExpression": "attribute_not_exists(paused)"', '"ConditionExpression": "attribute_not_exists(nothing)"'),
+    (
+        "a paused demo still forwards questions",
+        "edge/app.py",
+        '                        if (await budget())["mode"] == "paused":\n                            return 1001\n',
+        "",
+    ),
+    ("page files count like questions", "edge/app.py", '(files if path.startswith(("/static/", "/demo/strip")) else requests)', "requests"),
+    ("a rewritten audit log replaces the stored one", "archive/run.py", "            self._part += 1\n", ""),
+    ("counters appear with their first event", "gate/app.py", "    REPLIES.labels(_outcome)\n", "    pass\n"),
     ("closed connections keep their place", "edge/app.py", "            connections.leave(key)\n", ""),
 ]
 
@@ -48,7 +58,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools" if (ROOT / ".tools").is_dir() else None) as folder:
         copy = Path(folder)
         shutil.copy(ROOT / "pyproject.toml", copy)
-        os.symlink(ROOT / ".app", copy / ".app")
+        for same in (".app", "deploy", "scripts", "infra", "images", "security"):
+            os.symlink(ROOT / same, copy / same)
         for name, file, original, changed in [("nothing changed", "gate/app.py", "", ""), *MUTANTS]:
             for part in ("services", "tests"):
                 shutil.rmtree(copy / part, ignore_errors=True)

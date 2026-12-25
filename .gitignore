@@ -25,3 +25,8 @@ crash.log
 .ruff_cache/
 .hypothesis/
 test-results/
+build/
+deploy/cloud.env
+infra/aws/bootstrap/backend.tf
+infra/aws/site/.first-image
+.plan

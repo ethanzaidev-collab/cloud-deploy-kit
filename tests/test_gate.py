@@ -160,7 +160,10 @@ def test_a_broken_ledger_stops_spending_not_the_demo():
         def reserve(self, *_):
             raise LedgerUnavailable("down")
 
-        settle = spent = reserve
+        settle = spent = pause = reserve
+
+        def paused(self):
+            raise LedgerUnavailable("down")
 
     provider = Provider()
     gate = Gate(config(), provider, Broken())
@@ -356,3 +359,42 @@ def test_the_status_reports_live_until_the_next_question_would_not_fit():
     assert gate.status() == {"mode": "live", "reason": None, "used_today": 0.0}
     assert gate.book.reserve("x", NANO - 1, datetime(2026, 12, 25, 13, tzinfo=UTC)) is Verdict.OK
     assert gate.status()["mode"] == "offline"
+
+
+def test_a_paused_demo_makes_no_paid_call_and_says_so():
+    provider = Provider()
+    gate = Gate(config(), provider)
+    gate.book.pause("abuse")
+    (reply,) = gate.ask(question(messages=[{"role": "user", "content": "Question: Why?"}]))
+    assert "switched off" in json.loads(text_of(reply))["reason"]
+    assert provider.requests == [] and gate.status()["mode"] == "paused"
+    gate.book.pause(None)
+    assert gate.ask(question())[0].headers["x-gate-mode"] == "live"
+
+
+def test_every_log_line_about_a_call_names_its_trace(capsys):
+    trace = "0af7651916cd43dd8448eb211c80319c"
+    gate = Gate(config(), Provider())
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(gate.app), base_url="http://gate") as client:
+            await client.post("/v1/messages", json=question(), headers={"traceparent": f"00-{trace}-b7ad6b7169203331-01"})
+
+    asyncio.run(run())
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["trace"] for line in lines if line["event"] == "answered"] == [trace]
+
+
+def test_every_counter_an_alarm_watches_exists_from_the_start():
+    """Otherwise its first event looks like no change, and the alarm stays silent."""
+    import re
+    from pathlib import Path
+
+    from prometheus_client import generate_latest
+
+    text = generate_latest().decode()
+    rules = (Path(__file__).parent.parent / "deploy/local/alerts.yml").read_text()
+    for name in set(re.findall(r"increase\((gate_\w+)", rules)):
+        assert re.search(rf"^{name}[ {{]", text, re.M), name
+    for reason in ("daily", "monthly"):
+        assert f'gate_replies_total{{outcome="offline_{reason}_budget"}}' in text

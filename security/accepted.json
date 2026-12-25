@@ -1,0 +1,32 @@
+[
+  {
+    "id": "CVE-2026-95619",
+    "packages": ["libstdc++6", "libgcc-s1", "gcc-14"],
+    "reason": "Needs an attacker-chosen size close to the integer limit in an aligned C++ allocation. Requests are capped at 64 KB, and queries at 256 MB of memory.",
+    "review_by": "2027-02-01"
+  },
+  {
+    "id": "CVE-2026-102010",
+    "packages": ["libstdc++6", "libgcc-s1", "gcc-14"],
+    "reason": "Only in programs that call erase_if on a binary heap priority queue of the GNU extensions. No library in the images is known to.",
+    "review_by": "2027-02-01"
+  },
+  {
+    "id": "CVE-2026-120664",
+    "packages": ["libssl3t64"],
+    "reason": "Only when a verify callback accepts certificate errors. All outgoing connections use Python's default verification.",
+    "review_by": "2027-02-01"
+  },
+  {
+    "id": "CVE-2026-146837",
+    "packages": ["libc6"],
+    "reason": "Needs control of the container's LANG variable, which is fixed in the image and the task definition.",
+    "review_by": "2027-02-01"
+  },
+  {
+    "id": "CVE-2026-146838",
+    "packages": ["libc6"],
+    "reason": "Only with the Yiddish CP1255 locale. The images contain no locale besides C.UTF-8.",
+    "review_by": "2027-02-01"
+  }
+]

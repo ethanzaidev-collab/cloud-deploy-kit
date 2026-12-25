@@ -127,6 +127,44 @@ def test_settling_from_many_sides_at_once_counts_once(make_ledger):
     assert book.spent(NOON) == Spent(30, 30)
 
 
+def test_the_switch_stops_reservations_and_nothing_else(make_ledger):
+    book = make_ledger(100, 100)
+    book.reserve("a", 40, NOON)
+    assert book.paused() is False
+    book.pause("somebody is flooding it")
+    assert book.paused() is True
+    assert book.reserve("b", 1, NOON) is Verdict.PAUSED
+    assert book.reserve("c", 101, NOON) is Verdict.PAUSED
+    assert book.settle("a", 10) is True  # a call that was already under way still reports its cost
+    assert book.spent(NOON) == Spent(10, 10)
+    book.pause(None)
+    assert book.reserve("b", 1, NOON) is Verdict.OK
+
+
+def test_a_backup_restores_every_total_and_refuses_to_mix(dynamo):
+    import uuid
+
+    from gate.ledger import create_table
+    from gate.tool import export, restore
+
+    tables = [f"test-{uuid.uuid4().hex}" for _ in range(2)]
+    for table in tables:
+        create_table(dynamo, table)
+    old, new = (DynamoLedger(dynamo, table, 1_000, 10_000) for table in tables)
+    for number in range(9):
+        old.reserve(str(number), 100, NOON)
+    old.settle("0", 1)
+    lines = list(export(dynamo, tables[0]))
+    assert restore(dynamo, tables[1], lines) == len(lines)
+    assert new.spent(NOON) == old.spent(NOON) == Spent(801, 801)
+    assert new.settle("1", 1) is True  # open calls came along
+    assert new.reserve("x", 300, NOON) is Verdict.DAY or new.spent(NOON).day <= 1_000
+    with pytest.raises(ValueError, match="not empty"):
+        restore(dynamo, tables[1], lines)
+    with pytest.raises(ValueError, match="not an export"):
+        restore(dynamo, tables[1], ['{"a": 1}'])
+
+
 steps = st.lists(st.tuples(st.integers(0, 60), st.integers(0, 60), st.booleans(), st.integers(0, 40)), max_size=60)
 
 

@@ -4,24 +4,34 @@ Takes an AI application that runs on somebody's machine and turns it into a serv
 
 *This is a personal demo project on synthetic data.* The application it deploys is [Ask Your Database](https://github.com/ethanzaidev-collab/ask-your-database), unchanged, at a fixed commit.
 
-> **Status: work in progress.** What runs today is the production-like stack on one machine. Nothing has been created in a cloud yet, and there is no infrastructure code or release pipeline in this repository so far.
+> **Status: work in progress.** Everything below runs on one machine, in a stack built like the one in the cloud. The infrastructure code, the release pipeline and the runbook are written and **statically checked, but nothing has been created in a cloud yet**. Numbers that need a real cloud say "not measured".
 
-## What works today
+## What it does
 
-- **A hard cost limit.** The gate is the only container that holds the model key. Before each call it books the most that call can cost, in one atomic step, against a daily and a monthly limit. If the amount does not fit, the call is not made.
+- **A hard cost limit.** The gate is the only service that holds the model key. Before each call it books the most that call can cost, in one atomic step, against a daily and a monthly limit. If the amount does not fit, the call is not made.
 - **The demo keeps working at the limit.** Instead of an error, the visitor gets the application's offline answers and a line at the top of the page that says why.
 - **Limits per visitor.** Streamlit sends questions through a WebSocket, so a limit on HTTP requests does not see them. The edge counts the messages inside each connection and slows down the source that sends too many.
-- **Closed by default.** Only the paths a browser needs are served. The application container has no route to the internet, runs without root on a read-only file system, and holds no key.
+- **One switch turns it off.** No model call is made from that moment on, and the page follows within seconds. The running services cannot turn it back on.
+- **Small images.** Built from the official Python image by copying only what the program loads: no shell, no package manager. The record of each system package comes along, so that a scanner still sees it. The build fails on a serious vulnerability that nobody has judged.
+- **One number per question.** It is in every log line from the application to the model provider, and opens the whole chain in Grafana. The question's text is in none of those logs.
+- **An audit log that outlives the container.** It is copied out every minute. If somebody rewrites it, the stored copy stays and an alarm goes off.
+- **Infrastructure as code** for AWS, with an encrypted state, a role per service, and a price list you can print before creating anything. The [same structure for Azure](infra/azure/README.md) is there to read, not to run.
+- **Releases that undo themselves.** Build once, scan, wait for a person, release, check from outside. If the new version does not become healthy, both services go back. GitHub holds no cloud key.
 
 ## How it works
 
 ```
-browser ──HTTPS──► proxy ──► edge ──► app (Ask Your Database, unchanged)
-                              │         │
-                              └──────► gate ──► model provider
-                                        │
-                                        └──► ledger (DynamoDB)
+                    on AWS: CloudFront, internal load balancer
+                    here:   Caddy
+                      │
+browser ──HTTPS──►────┴──► edge ──► app (Ask Your Database, unchanged) ──► audit log ──► archive
+                            │         │
+                            └──────► gate ──► model provider
+                                      │
+                                      └──► ledger (DynamoDB)
 ```
+
+The edge, the application and the archiver are one task. The gate is a service of its own with its own role, because containers in one task share their rights: whoever broke into the application could otherwise change the ledger.
 
 The application is pointed at the gate with `ANTHROPIC_BASE_URL`, a setting its client library already has.
 
@@ -37,7 +47,8 @@ make down          # stops everything and deletes its volumes
 The certificate is made on the spot by the local proxy, so the browser will warn about it.
 
 ```bash
-make up-fake       # a stand-in model provider and a budget of ten cents, to watch the limit being reached
+make up-fake       # a stand-in model provider, a budget of ten cents, and Grafana on http://localhost:8292
+make up-full       # the same dashboards without the stand-in
 ```
 
 To use a real model, copy `.env.example` to `.env` and add a key. This path has only been run against the stand-in provider so far, not against the real service.
@@ -49,16 +60,33 @@ make setup         # once
 make lint test     # unit, property and socket tests; the ledger tests run on a local DynamoDB
 make mutants       # removes one protection at a time and requires the tests to fail
 make up smoke      # the running stack, through a real Chrome
+make tools         # scanners and OpenTofu, each checked against a digest
+make scan secrets  # known vulnerabilities; and secrets in history, files, images and logs
+make infra         # the infrastructure code, as far as that is possible without an account
 ```
+
+## In the cloud
+
+`make cost` prints what the site costs per month from AWS's public price list: 62.70 USD in Frankfurt on 2026-12-25, without tax and traffic. [docs/RUNBOOK.md](docs/RUNBOOK.md) has the steps for going live, releasing, going back, a cost alarm, restoring and tearing down. [docs/PRODUCTION.md](docs/PRODUCTION.md) says what I would do differently for a client.
+
+**Why not only the cloud's own budget alarm?** AWS updates that figure a few times a day and reports it later still. It tells you about yesterday's bill; it does not stop the next call.
+
+**Is a cost gate new?** No. [LiteLLM](https://docs.litellm.ai/docs/proxy/budget_reservation) also books before it calls, and does far more. This one is small enough to read in one sitting, has property tests for its limit, and answers offline when the limit is reached.
 
 ## Known limits
 
-- A conversation lives in the memory of the application, so it ends when that container restarts.
+- **Nothing has run in a cloud yet.** Start-up, release, rollback and recovery times there are not measured.
+- The gate has only talked to a stand-in for the model provider, not to the real service.
+- A conversation lives in the memory of the application. It ends when that container restarts, so also with every release.
+- There is one task. When it dies, the site is gone until the next one is up.
+- In the cloud the application's task can open HTTPS connections to anywhere, because it needs the registry and the log service. On the local stack it cannot.
+- Between CloudFront and the load balancer the connection is plain HTTP inside AWS. TLS there needs a domain of our own.
 - The limit is only as right as the price table in `services/gate/pricing.py`, which is kept by hand. Models that are not in it are refused.
 - A call that ends without a usable reply stays booked at its worst case, so the limit can be reached before that much was really spent.
-- The page needs `unsafe-inline` and `unsafe-eval` for scripts, because Streamlit and its charts do.
-- The base image has known vulnerabilities in system packages for which Debian offers no fix. The Python packages had none rated high or critical on 2026-12-25.
 - One visitor with many addresses gets many allowances. The cost limit still holds for all of them together.
+- The page needs `unsafe-inline` and `unsafe-eval` for scripts, because Streamlit and its charts do.
+- Five known vulnerabilities in system libraries have no fix from Debian. `security/accepted.json` says why each does not apply here, and when it has to be looked at again.
+- On Azure two adapters are missing. The code there shows the structure only.
 
 ## License
 

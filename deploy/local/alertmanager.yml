@@ -1,0 +1,11 @@
+route:
+  receiver: sink
+  group_by: [alertname]
+  group_wait: 2s
+  group_interval: 10s
+  repeat_interval: 4h
+receivers:
+  - name: sink
+    webhook_configs:
+      - url: http://alert-sink:8080/alerts  # a stand-in that only records; nothing leaves this machine
+        send_resolved: true

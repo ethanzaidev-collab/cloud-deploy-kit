@@ -2,5 +2,7 @@
 !requirements/*.lock
 !services
 !images/app/public-access.yml
+!images/app/observe.py
+!images/minimal_rootfs.py
 !tests/fake_provider.py
 **/__pycache__

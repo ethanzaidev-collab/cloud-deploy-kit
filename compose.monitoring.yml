@@ -1,0 +1,79 @@
+# Metrics, alerts and traces beside the stack:  make up-fake  or  make up-full
+# Grafana is on http://localhost:8292 for this machine only, and nobody can change anything in it.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "2"}}
+
+services:
+  edge: {environment: {TRACE_ENDPOINT: "http://tempo:4318"}}
+  app: {environment: {TRACE_ENDPOINT: "http://tempo:4318"}}
+  gate: {environment: {TRACE_ENDPOINT: "http://tempo:4318"}}
+
+  prometheus:
+    <<: *hardened
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    container_name: cloud-deploy-kit-prometheus
+    mem_limit: 512m
+    volumes:
+      - ./deploy/local/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/local/alerts.yml:/etc/prometheus/alerts.yml:ro
+    tmpfs: ["/prometheus:mode=1777"]
+    networks: [inside]
+
+  alertmanager:
+    <<: *hardened
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    container_name: cloud-deploy-kit-alertmanager
+    mem_limit: 128m
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    volumes: ["./deploy/local/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    tmpfs: ["/alertmanager:mode=1777"]
+    networks: [inside]
+
+  alert-sink:
+    <<: *hardened
+    image: cloud-deploy-kit-edge:local
+    container_name: cloud-deploy-kit-alert-sink
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/alerts')"]
+      interval: 3s
+    command: ["python", "/srv/alert_sink.py"]
+    volumes: ["./tests/alert_sink.py:/srv/alert_sink.py:ro"]
+    networks: [inside]
+
+  tempo:
+    <<: *hardened
+    image: grafana/tempo:3.0.0@sha256:1ce31d6d7ffab62189685e8c47881d4a561c5d38bd0dbd66e40ca83cef07923d
+    container_name: cloud-deploy-kit-tempo
+    mem_limit: 1g
+    command: ["-config.file=/etc/tempo.yml"]
+    volumes: ["./deploy/local/tempo.yml:/etc/tempo.yml:ro"]
+    tmpfs: ["/var/tempo:mode=1777", "/tmp:mode=1777"]
+    networks: [inside]
+
+  grafana:
+    <<: *hardened
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
+    container_name: cloud-deploy-kit-grafana
+    mem_limit: 768m
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/dashboards/service.json
+      GF_LOG_LEVEL: warn
+    volumes:
+      - ./deploy/local/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/local/grafana/dashboards:/etc/dashboards:ro
+    tmpfs: ["/var/lib/grafana:mode=1777", "/tmp:mode=1777"]
+    ports: ["127.0.0.1:8292:3000"]
+    networks: [inside, outside]

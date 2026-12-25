@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import time
 
 import httpx
 import pytest
@@ -48,6 +49,32 @@ def page(browser):
     context.close()
 
 
+def logs(container: str) -> list[dict]:
+    out = subprocess.run(["docker", "logs", f"cloud-deploy-kit-{container}"], capture_output=True, text=True, check=True).stdout
+    return [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+
+
+def wait_for(what, seconds: float = 30):
+    """The first true answer of ``what``, asked again until the time is up."""
+    until = time.monotonic() + seconds
+    while True:
+        answer = what()
+        if answer or time.monotonic() > until:
+            return answer
+        time.sleep(0.5)
+
+
+def fetch(url: str) -> str:
+    """Read an address inside the stack's private network."""
+    return inside("gate", f"import urllib.request;print(urllib.request.urlopen({url!r}, timeout=5).read().decode())").stdout
+
+
+def tool(*words: str) -> str:
+    out = subprocess.run(["docker", "exec", "cloud-deploy-kit-gate", "python", "-m", "gate.tool", *words], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return out.stdout
+
+
 def shot(page: Page, name: str) -> None:
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/{name}.png")
@@ -78,6 +105,16 @@ def test_the_page_says_what_it_is_and_nothing_is_hidden_behind_the_strip(page):
     assert chat["y"] + chat["height"] <= 860
 
 
+def test_opening_the_page_many_times_in_a_row_works(browser):
+    for _ in range(8):
+        context = browser.new_context(ignore_https_errors=True)
+        view = context.new_page()
+        view.goto(SITE)
+        expect(view.get_by_placeholder("Ask about customers, orders, products or revenue")).to_be_visible(timeout=15_000)
+        assert view.get_by_text("Failed to fetch").count() == 0
+        context.close()
+
+
 def test_on_a_phone_the_page_fits(browser):
     context = browser.new_context(ignore_https_errors=True, viewport={"width": 390, "height": 780})
     view = context.new_page()
@@ -100,6 +137,60 @@ def test_on_a_phone_the_page_fits(browser):
 def test_a_visitor_cannot_open_the_audit_log(page):
     expect(page.get_by_text("Role: analyst.")).to_be_visible()
     assert page.get_by_text("Show audit log").count() == 0
+
+
+def test_one_question_can_be_followed_through_every_log(page):
+    page.get_by_role("button", name="Revenue by sales channel").click()
+    expect(page.get_by_text("Governed answer")).to_be_visible(timeout=20_000)
+    asked = wait_for(lambda: [line for line in logs("app") if line["event"] == "question"])[-1]
+    assert asked["outcome"] == "governed" and asked["ms"] > 0
+    calls = [line for line in logs("gate") if line.get("trace") == asked["trace"]]
+    assert len(calls) == 2  # the plan and the summary
+    page.context.close()
+    visits = wait_for(lambda: [line for line in logs("edge") if line["event"] == "socket_closed" and line["trace"] == asked["session"]])
+    assert len(visits) == 1
+    if STACK == "fake":
+        address = f"http://tempo:3200/api/v2/traces/{asked['trace']}"
+        found = wait_for(lambda: '"question"' in (text := fetch(address)) and '"model provider"' in text and text)
+        assert found, "the trace did not reach Tempo"
+
+
+def test_the_logs_never_repeat_a_question(page):
+    ask(page, "Is Zebulon Quackenbush a customer?")
+    expect(page.locator('[class*="st-key-answer-"]')).to_be_visible(timeout=20_000)
+    for container in ("app", "edge", "gate"):
+        text = subprocess.run(["docker", "logs", f"cloud-deploy-kit-{container}"], capture_output=True, text=True, check=True)
+        assert "Quackenbush" not in text.stdout + text.stderr
+
+
+def test_the_switch_turns_the_demo_off_and_on(page, browser):
+    try:
+        assert "PAUSED" in tool("pause", "test")
+        context = browser.new_context(ignore_https_errors=True, viewport={"width": 1280, "height": 860})
+        view = context.new_page()
+        assert wait_for(lambda: view.goto(SITE).status == 503, 10)
+        expect(view.get_by_role("heading", name="This demo is switched off")).to_be_visible()
+        shot(view, "paused")
+        context.close()
+    finally:
+        assert "PAUSED" not in tool("resume")
+    assert wait_for(lambda: httpx.get(SITE, verify=False).status_code == 200, 10)
+
+
+@only_fake
+def test_the_audit_log_is_stored_outside_and_its_chain_is_intact(page):
+    page.get_by_role("button", name="Revenue by sales channel").click()
+    expect(page.get_by_text("Governed answer")).to_be_visible(timeout=20_000)
+    entries = int(inside("app", "print(open('/var/audit/audit.jsonl').read().count(chr(10)))").stdout)
+    stored = lambda: [line for line in logs("archive") if line["event"] == "audit_log_stored" and line["entries"] >= entries]  # noqa: E731
+    name = wait_for(stored)[-1]["object"]
+    copy = inside("archive", f"print(open('/srv/bucket/{name}').read(), end='')").stdout
+    check = subprocess.run(
+        ["docker", "exec", "-i", "cloud-deploy-kit-app", "python", "-c", "import sys; open('/tmp/copy','w').write(sys.stdin.read())"], input=copy, text=True, timeout=30
+    )
+    assert check.returncode == 0
+    verified = subprocess.run(["docker", "exec", "cloud-deploy-kit-app", "python", "-m", "askdb.audit", "/tmp/copy"], capture_output=True, text=True, timeout=30)
+    assert f"{copy.count(chr(10))} entries verified" in verified.stdout
 
 
 @only_offline
@@ -141,6 +232,27 @@ def test_the_budget_runs_out_and_the_demo_goes_on(page):
     # Smaller calls, such as summaries, may still fit; what counts is that the provider's own
     # count times the price of each call never passes the limit.
     assert after * (3_000 * 2 + 400 * 10) / 1e6 <= 0.10
+
+
+@only_fake
+def test_the_alarm_for_a_used_up_budget_is_sent():
+    """Runs after the budget test above."""
+    sent = wait_for(lambda: [a for a in json.loads(fetch("http://alert-sink:8080/alerts")) if a["name"] == "ModelBudgetUsedUp"], 60)
+    assert sent and sent[0]["status"] == "firing"
+    targets = json.loads(fetch("http://prometheus:9090/api/v1/targets"))["data"]["activeTargets"]
+    assert {t["labels"]["job"]: t["health"] for t in targets} == {"edge": "up", "app": "up", "gate": "up"}
+
+
+@only_fake
+def test_the_dashboard_shows_the_figures(browser):
+    context = browser.new_context(viewport={"width": 1500, "height": 1250})
+    view = context.new_page()
+    view.goto("http://localhost:8292")
+    expect(view.get_by_text("Model budget used", exact=True)).to_be_visible(timeout=30_000)
+    view.wait_for_timeout(3_000)
+    shot(view, "dashboard")
+    assert view.get_by_text("No data", exact=True).count() == 0
+    context.close()
 
 
 @only_fake

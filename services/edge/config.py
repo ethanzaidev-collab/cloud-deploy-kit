@@ -19,8 +19,13 @@ class Config:
     gate_url: str = "http://gate:8080"
     client_header: str = ""  # set by our own proxy; empty means "use the peer address"
     trusted_proxies: tuple[Network, ...] = ()
-    http_burst: int = 300  # opening the page loads around a hundred files
-    http_per_second: float = 10.0
+    # Opening the page takes about ten requests besides its files, and an office shares one address.
+    # Asking questions is limited by the messages below, not by these.
+    http_burst: int = 300
+    http_per_second: float = 5.0
+    # It also loads well over a hundred files that never change.
+    static_burst: int = 3_000
+    static_per_second: float = 100.0
     ws_per_source: int = 6
     ws_total: int = 200
     message_burst: int = 30
@@ -56,7 +61,9 @@ def from_env(env: Mapping[str, str] | None = None) -> Config:
         client_header=header,
         trusted_proxies=networks,
         http_burst=int(env.get("EDGE_HTTP_BURST", "300")),
-        http_per_second=float(env.get("EDGE_HTTP_PER_SECOND", "10")),
+        http_per_second=float(env.get("EDGE_HTTP_PER_SECOND", "5")),
+        static_burst=int(env.get("EDGE_STATIC_BURST", "3000")),
+        static_per_second=float(env.get("EDGE_STATIC_PER_SECOND", "100")),
         ws_per_source=int(env.get("EDGE_WS_PER_SOURCE", "6")),
         ws_total=int(env.get("EDGE_WS_TOTAL", "200")),
         message_burst=int(env.get("EDGE_MESSAGE_BURST", "30")),

@@ -16,7 +16,6 @@ import os
 import re
 import secrets
 import time
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -30,6 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from common.logs import log
+from common.trace import span
 
 from .clients import Buckets, Connections, source_of
 from .config import Config, from_env
@@ -38,9 +38,16 @@ HERE = Path(__file__).parent / "public"
 
 REQUESTS = Counter("edge_requests_total", "HTTP requests by status class", ["status"])
 LATENCY = Histogram("edge_request_seconds", "Time to the first byte of an HTTP reply")
+LEDGER_USED = Gauge("edge_budget_used", "Share of today's model budget the gate reports, 0 to 1")
 SOCKETS = Gauge("edge_websockets_open", "Open WebSockets")
 MESSAGES = Counter("edge_messages_total", "WebSocket messages from visitors", ["handled"])
 REFUSED = Counter("edge_refused_total", "Requests and connections turned away", ["why"])
+
+# Counters start at zero, not at their first event: see the note in gate/app.py.
+for _status in ("2xx", "4xx", "5xx"):
+    REQUESTS.labels(_status)
+for _why in ("path", "request_rate", "origin", "connections", "message_size"):
+    REFUSED.labels(_why)
 
 # The parts of Streamlit that a browser needs. Everything else stays inside: its metrics, uploads,
 # script health check and the agent API, which would answer questions over plain HTTP.
@@ -90,6 +97,8 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
     )
     gate_http = httpx.AsyncClient(base_url=config.gate_url, timeout=4.0, transport=transport, trust_env=False)
     requests = Buckets(config.http_burst, config.http_per_second)
+    # Files that never change are cheap to serve, and a page that is refused some of them is broken.
+    files = Buckets(config.static_burst, config.static_per_second)
     messages = Buckets(config.message_burst, config.messages_per_second)
     connections = Connections(config.ws_per_source, config.ws_total)
     salt = secrets.token_bytes(16)
@@ -105,12 +114,12 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
         """Tells sources apart in the log of this process without writing down an address."""
         return hashlib.blake2s(key.encode(), key=salt, digest_size=5).hexdigest()
 
-    def finish(response: Response, request_id: str) -> Response:
+    def finish(response: Response, trace: str) -> Response:
         for name, value in HEADERS.items():
             response.headers[name] = value
         if config.secure:
             response.headers["strict-transport-security"] = "max-age=31536000"
-        response.headers["x-request-id"] = request_id
+        response.headers["x-request-id"] = trace
         return response
 
     async def budget() -> dict[str, object]:
@@ -123,17 +132,19 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
                     data = {}
                 value = {name: data.get(name) for name in ("mode", "reason", "used_today")}
                 value["mode"] = value["mode"] or "unknown"
+                if isinstance(value["used_today"], (int, float)):
+                    LEDGER_USED.set(value["used_today"])
                 status_cache.update(at=time.monotonic(), value=value)
             return dict(status_cache["value"])  # type: ignore[call-overload]
 
     async def answer(request: Request, path: str) -> Response:
         if path == "/healthz":
-            return JSONResponse({"status": "ok"})
+            return JSONResponse({"status": "ok", "release": os.environ.get("RELEASE", "local")})
         if path == "/readyz":
             # For the load balancer: a release whose application does not come up must never get visitors.
             try:
+                # Not the gate: it is a service of its own, and restarting this one would not mend it.
                 ready = (await app_http.get("/_stcore/health", timeout=3.0)).status_code == 200
-                ready = ready and (await gate_http.get("/healthz", timeout=3.0)).status_code == 200
             except httpx.HTTPError:
                 ready = False
             return JSONResponse({"status": "ok" if ready else "not ready"}, 200 if ready else 503)
@@ -145,6 +156,9 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
         if not ALLOWED.fullmatch(path) or ".." in path:
             REFUSED.labels("path").inc()
             return PlainTextResponse("Not found", 404)
+
+        if path == "/" and (await budget())["mode"] == "paused":
+            return Response((HERE / "paused.html").read_bytes(), 503, {"retry-after": "3600", "cache-control": "no-store"}, "text/html")
 
         forward = {name: request.headers[name] for name in SEND_ON if name in request.headers}
         forward |= {"host": config.public_host, "accept-encoding": "identity"}
@@ -179,38 +193,55 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
         return response
 
     async def http(request: Request) -> Response:
-        started, request_id, path = time.monotonic(), uuid.uuid4().hex, request.url.path
-        key = source(request)
-        if path not in ("/healthz", "/readyz") and not requests.allow(key):
-            REFUSED.labels("request_rate").inc()
-            response: Response = PlainTextResponse("Too many requests. Please wait a moment.", 429, headers={"retry-after": "10"})
-        else:
-            response = await answer(request, path)
-        seconds = time.monotonic() - started
-        REQUESTS.labels(f"{response.status_code // 100}xx").inc()
-        LATENCY.observe(seconds)
-        if path not in ("/healthz", "/readyz", "/demo/status") and not (path.startswith("/static/") and response.status_code < 400):
-            log("request", service="edge", request_id=request_id, client=alias(key), path=path[:200], status=response.status_code, ms=round(seconds * 1000))
-        return finish(response, request_id)
+        path, key = request.url.path, source(request)
+        quiet = path in ("/healthz", "/readyz")
+        with span("page request", "edge", path=path[:200]) as this:
+            started = time.monotonic()
+            if not quiet and not (files if path.startswith(("/static/", "/demo/strip")) else requests).allow(key):
+                REFUSED.labels("request_rate").inc()
+                response: Response = PlainTextResponse("Too many requests. Please wait a moment.", 429, headers={"retry-after": "10"})
+            else:
+                response = await answer(request, path)
+            seconds = time.monotonic() - started
+            this.facts["status"] = response.status_code
+            this.failed = response.status_code >= 500
+            if not quiet:
+                REQUESTS.labels(f"{response.status_code // 100}xx").inc()
+                LATENCY.observe(seconds)
+            this.quiet = response.status_code < 400 and (quiet or path == "/demo/status" or path.startswith("/static/"))
+            if not this.quiet:
+                level = "error" if response.status_code >= 500 else "info"
+                log("request", service="edge", level=level, client=alias(key), path=path[:200], status=response.status_code, ms=round(seconds * 1000))
+            return finish(response, this.trace)
 
     async def stream(visitor: WebSocket) -> None:
-        key, request_id = source(visitor), uuid.uuid4().hex
+        with span("visit", "edge") as visit:
+            await serve(visitor, visit.trace)
+
+    async def serve(visitor: WebSocket, session: str) -> None:
+        key = source(visitor)
         # Another site must not be able to open a session from a visitor's browser. A client that
         # sends no origin is not a browser, and this demo is only for browsers.
         if visitor.headers.get("origin") != config.public_origin:
             REFUSED.labels("origin").inc()
             await visitor.close(1008)
             return
+        if (await budget())["mode"] == "paused":
+            await visitor.close(1013)
+            return
         if not requests.allow(key) or not connections.enter(key):
             REFUSED.labels("connections").inc()
-            log("socket_refused", service="edge", level="warning", request_id=request_id, client=alias(key))
+            log("socket_refused", service="edge", level="warning", client=alias(key))
             await visitor.close(1013)
             return
         SOCKETS.inc()
-        started, count = time.monotonic(), 0
+        started, count, slowed = time.monotonic(), 0, False
         try:
             offered = [p.strip() for p in visitor.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
-            extra = {"cookie": visitor.headers["cookie"]} if "cookie" in visitor.headers else {}
+            # The application names this session in its own log lines, which ties a question to its visit.
+            extra = {"x-session": session}
+            if "cookie" in visitor.headers:
+                extra["cookie"] = visitor.headers["cookie"]
             try:
                 inside = await websockets.connect(
                     f"ws://{config.public_host}/_stcore/stream",
@@ -225,14 +256,14 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
                     proxy=None,
                 )
             except (OSError, TimeoutError, websockets.exceptions.WebSocketException) as err:
-                log("app_unreachable", service="edge", level="error", request_id=request_id, error=type(err).__name__)
+                log("app_unreachable", service="edge", level="error", error=type(err).__name__)
                 await visitor.close(1013)
                 return
             async with inside:
                 await visitor.accept(subprotocol=inside.subprotocol)
 
                 async def inward() -> int:
-                    nonlocal count
+                    nonlocal count, slowed
                     while True:
                         try:
                             event = await asyncio.wait_for(visitor.receive(), config.idle_s)
@@ -249,9 +280,14 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
                         wait = messages.delay(key)
                         MESSAGES.labels("slowed" if wait else "passed").inc()
                         if wait:
+                            if not slowed:
+                                slowed = True
+                                log("visitor_slowed", service="edge", level="warning", client=alias(key))
                             # While this sleeps nothing more is read from this visitor, so a flood
                             # waits in its own connection.
                             await asyncio.sleep(wait)
+                        if (await budget())["mode"] == "paused":
+                            return 1001
                         count += 1
                         await inside.send(data)
 
@@ -272,13 +308,13 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
                     if problem is None:
                         code = task.result()
                     elif not isinstance(problem, (WebSocketDisconnect, websockets.exceptions.ConnectionClosed, RuntimeError)):
-                        log("socket_failed", service="edge", level="error", request_id=request_id, error=type(problem).__name__)
+                        log("socket_failed", service="edge", level="error", error=type(problem).__name__)
                 with contextlib.suppress(RuntimeError, WebSocketDisconnect):
                     await visitor.close(code if code not in (1005, 1006) else 1011)
         finally:
             SOCKETS.dec()
             connections.leave(key)
-            log("socket_closed", service="edge", request_id=request_id, client=alias(key), messages=count, seconds=round(time.monotonic() - started, 1))
+            log("socket_closed", service="edge", client=alias(key), messages=count, seconds=round(time.monotonic() - started, 1))
 
     @asynccontextmanager
     async def lifespan(_: Starlette):

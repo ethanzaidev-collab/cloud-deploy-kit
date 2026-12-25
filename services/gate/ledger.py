@@ -28,6 +28,7 @@ class Verdict(Enum):
     OK = "ok"
     DAY = "daily_budget"
     MONTH = "monthly_budget"
+    PAUSED = "paused"
 
 
 class LedgerUnavailable(RuntimeError):
@@ -44,6 +45,8 @@ class Ledger(Protocol):
     def reserve(self, call_id: str, amount: int, now: datetime) -> Verdict: ...
     def settle(self, call_id: str, actual: int) -> bool: ...
     def spent(self, now: datetime) -> Spent: ...
+    def pause(self, note: str | None) -> None: ...
+    def paused(self) -> bool: ...
 
 
 def periods(now: datetime) -> tuple[str, str]:
@@ -65,6 +68,7 @@ class MemoryLedger:
         self._totals: dict[str, int] = {}
         self._open: dict[str, tuple[int, str, str]] = {}
         self._seen: set[str] = set()
+        self._paused = False
         self._lock = threading.Lock()
 
     def reserve(self, call_id: str, amount: int, now: datetime) -> Verdict:
@@ -73,6 +77,8 @@ class MemoryLedger:
         with self._lock:
             if call_id in self._seen:
                 raise ValueError("this call was already reserved")
+            if self._paused:
+                return Verdict.PAUSED
             if self._totals.get(day, 0) + amount > self._daily:
                 return Verdict.DAY
             if self._totals.get(month, 0) + amount > self._monthly:
@@ -99,10 +105,17 @@ class MemoryLedger:
         with self._lock:
             return Spent(self._totals.get(day, 0), self._totals.get(month, 0))
 
+    def pause(self, note: str | None) -> None:
+        self._paused = note is not None
+
+    def paused(self) -> bool:
+        return self._paused
+
 
 class DynamoLedger:
     """The deployed ledger. Shared by every running copy of the gate, and it survives all of them."""
 
+    SWITCH = {"pk": {"S": "control#site"}}  # noqa: RUF012
     KEEP_CALLS_S = 3 * 24 * 3600  # single calls expire after three days; the period totals stay
     ATTEMPTS = 12
 
@@ -120,10 +133,10 @@ class DynamoLedger:
     def reserve(self, call_id: str, amount: int, now: datetime) -> Verdict:
         _check_amount(amount)
         # Checked here too: with no row for the period yet, the condition below has nothing to compare.
-        if amount > self._daily:
-            return Verdict.DAY
-        if amount > self._monthly:
-            return Verdict.MONTH
+        if amount > min(self._daily, self._monthly):
+            if self.paused():
+                return Verdict.PAUSED
+            return Verdict.DAY if amount > self._daily else Verdict.MONTH
         day, month = periods(now)
         items = [
             self._add(day, amount, self._daily - amount),
@@ -141,10 +154,14 @@ class DynamoLedger:
                     "ConditionExpression": "attribute_not_exists(pk)",
                 }
             },
+            # Part of the same step, so no call can slip through after the switch is off.
+            {"ConditionCheck": {"TableName": self._table, "Key": self.SWITCH, "ConditionExpression": "attribute_not_exists(paused)"}},
         ]
         refused = self._transact(items)
         if refused is None:
             return Verdict.OK
+        if refused[3]:
+            return Verdict.PAUSED
         if refused[0]:
             return Verdict.DAY
         if refused[1]:
@@ -188,6 +205,22 @@ class DynamoLedger:
                 raise LedgerUnavailable(type(err).__name__) from err
             totals.append(int(row.get("Item", {}).get("spent", {}).get("N", "0")))
         return Spent(*totals)
+
+    def pause(self, note: str | None) -> None:
+        """Switch the whole demo off, with a note for whoever finds it off, or on again with None."""
+        try:
+            if note is None:
+                self._db.delete_item(TableName=self._table, Key=self.SWITCH)
+            else:
+                self._db.put_item(TableName=self._table, Item=self.SWITCH | {"paused": {"BOOL": True}, "note": {"S": note or "-"}})
+        except Exception as err:
+            raise LedgerUnavailable(type(err).__name__) from err
+
+    def paused(self) -> bool:
+        try:
+            return "Item" in self._db.get_item(TableName=self._table, Key=self.SWITCH, ConsistentRead=True)
+        except Exception as err:
+            raise LedgerUnavailable(type(err).__name__) from err
 
     def _add(self, period: str, amount: int, at_most: int | None) -> dict[str, Any]:
         update: dict[str, Any] = {
