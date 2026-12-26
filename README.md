@@ -1,5 +1,7 @@
 # Cloud Deploy Kit
 
+[![ci](https://github.com/ethanzaidev-collab/cloud-deploy-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/ethanzaidev-collab/cloud-deploy-kit/actions/workflows/ci.yml)
+
 Takes an AI application that runs on somebody's machine and turns it into a service that can be put in the cloud: hardened images, limits per visitor, and a hard cap on what the language model may cost.
 
 *This is a personal demo project on synthetic data.* The application it deploys is [Ask Your Database](https://github.com/ethanzaidev-collab/ask-your-database), unchanged, at a fixed commit.
