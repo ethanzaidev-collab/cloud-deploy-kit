@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import json
 import os
+import re
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -38,6 +40,8 @@ OVER_RESERVATION = Counter("gate_over_reservation_total", "Calls that cost more 
 # billed, so its reservation stays booked.
 NOT_BILLED = {400, 401, 403, 404, 413, 422, 429, 529}
 BUDGET_EVERY_S = 60
+LEDGER_REST_S = 10  # after a failure, how long nobody waits for the ledger again
+_VISITOR = re.compile(r"[0-9a-f]{10}")
 
 # Prometheus sees growth only between two readings. A counter that first appears with a 1 looks as
 # if nothing had happened, and the alarm for the first time a budget runs out would never be sent.
@@ -55,8 +59,8 @@ def _error(status: int, kind: str, message: str) -> JSONResponse:
 
 def make_ledger(config: Config) -> Ledger:
     if config.ledger == "memory":
-        return MemoryLedger(config.daily_limit, config.monthly_limit)
-    return DynamoLedger(dynamo_client(config.ledger_endpoint, config.region), config.table, config.daily_limit, config.monthly_limit)
+        return MemoryLedger(config.daily_limit, config.monthly_limit, config.visitor_limit)
+    return DynamoLedger(dynamo_client(config.ledger_endpoint, config.region), config.table, config.daily_limit, config.monthly_limit, config.visitor_limit)
 
 
 def create_app(
@@ -73,6 +77,7 @@ def create_app(
         follow_redirects=False,  # a redirect would carry the key to another host
         trust_env=False,
     )
+    ledger_rests_until = 0.0
     LIMIT.labels("day").set(config.daily_limit / NANO)
     LIMIT.labels("month").set(config.monthly_limit / NANO)
 
@@ -144,12 +149,20 @@ def create_app(
         if config.offline:
             return offline(call, "no_key")
 
+        # Without a usable name the call counts for "unknown", which all such calls share.
+        given = request.headers.get("x-visitor", "")
+        visitor = given if _VISITOR.fullmatch(given) else "unknown"
         price, body = PRICES[call.model], call.body()
         reserved, call_id = worst_case(price, len(body), call.max_tokens), uuid.uuid4().hex
+        nonlocal ledger_rests_until
+        if time.monotonic() < ledger_rests_until:
+            return offline(call, "ledger_unavailable")
         try:
             with span("ledger reserve", "gate", usd=reserved / NANO):
-                verdict = await asyncio.to_thread(book.reserve, call_id, reserved, clock())
+                verdict = await asyncio.to_thread(book.reserve, call_id, reserved, clock(), visitor)
         except LedgerUnavailable as err:
+            # One question makes two calls, and with a ledger that hangs each would wait for its time-out.
+            ledger_rests_until = time.monotonic() + LEDGER_REST_S
             LEDGER_ERRORS.labels("reserve").inc()
             log("reserve_failed", service="gate", level="error", error=str(err))
             return offline(call, "ledger_unavailable")
@@ -206,6 +219,8 @@ def create_app(
     @app.get("/status")
     async def status() -> dict[str, Any]:
         quiet = {"mode": "offline", "reason": "no_key" if config.offline else "ledger_unavailable", "used_today": None}
+        if time.monotonic() < ledger_rests_until:
+            return quiet  # what the next question will get
         try:
             spent, paused = await read_budget()
         except LedgerUnavailable:

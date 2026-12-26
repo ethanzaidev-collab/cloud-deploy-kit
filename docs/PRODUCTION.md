@@ -5,9 +5,10 @@ The demo is small on purpose. For a client's application these are the differenc
 | Demo | Production | Why |
 |---|---|---|
 | One task; a crash means a short gap | At least two, in two zones | Needs an application that keeps its sessions outside its memory. This one does not, so a visitor would lose the conversation. |
+| Half a processor for the site | Measured with the client's own application, then sized, with a second task that starts under load | Here it is enough for a handful of people asking at the same moment. |
 | Default CloudFront address, plain HTTP between CloudFront and the balancer inside AWS | Own domain, certificates on both hops, TLS 1.2 or newer enforced | The minimum TLS version can only be set together with an own certificate. |
 | Anyone may ask | Sign-in, and limits per user | An address is a weak identity: an office shares one, an attacker has many. |
-| One budget for everybody | A budget per customer under the total | So that one customer cannot use up everybody's. |
+| One budget, and a share of it per address | A budget per customer under the total | An address is not a customer. |
 | Tasks have public addresses for the way out | Private subnets with a NAT gateway or endpoints, and a list of allowed destinations | Today a broken-into application could send data to any HTTPS address. On the local stack it cannot. |
 | No web application firewall | One, in front of ordinary HTTP interfaces | It does not see inside a WebSocket, so here it would add cost and little else. |
 | Alarms by e-mail | An on-call tool, and a test alarm every month | |

@@ -1,0 +1,8 @@
+# The processor and memory the tasks get on AWS, for the load test. The site's task has half a
+# processor for all of its containers together. Compose cannot share a limit, so it is split.
+services:
+  edge:
+    cpus: 0.1
+    environment: {EDGE_MESSAGE_BURST: "15", EDGE_MESSAGES_PER_SECOND: "0.2"}
+  app: {cpus: 0.4, mem_limit: 768m}
+  gate: {cpus: 0.25, mem_limit: 512m}

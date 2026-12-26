@@ -28,6 +28,12 @@ groups:
           runbook: "docs/RUNBOOK.md#the-ledger-does-not-answer"
   - name: service
     rules:
+      - alert: ModelNotAnswering
+        expr: sum(increase(gate_replies_total{outcome="upstream_error"}[5m])) > 2
+        labels: {severity: critical}
+        annotations:
+          summary: "The model provider refuses calls or cannot be reached, so visitors see errors"
+          runbook: "docs/RUNBOOK.md#the-model-does-not-answer"
       - alert: ServiceDown
         expr: up == 0
         for: 20s

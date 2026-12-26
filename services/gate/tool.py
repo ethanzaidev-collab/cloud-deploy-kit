@@ -44,7 +44,7 @@ def restore(client: Any, table: str, lines: Iterable[str]) -> int:
 def main(arguments: list[str]) -> int:
     config = from_env()
     client = dynamo_client(config.ledger_endpoint, config.region)
-    book = DynamoLedger(client, config.table, config.daily_limit, config.monthly_limit)
+    book = DynamoLedger(client, config.table, config.daily_limit, config.monthly_limit, config.visitor_limit)
     match arguments:
         case ["pause", *note]:
             book.pause(" ".join(note) or "no reason given")

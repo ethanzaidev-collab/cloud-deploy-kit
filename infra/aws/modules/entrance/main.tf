@@ -64,10 +64,10 @@ resource "aws_lb_target_group" "web" {
   deregistration_delay = 30
   health_check {
     path                = "/readyz" # answers only when the application behind the edge answers
-    interval            = 10
-    timeout             = 5
+    interval            = 15
+    timeout             = 12
     healthy_threshold   = 2
-    unhealthy_threshold = 3
+    unhealthy_threshold = 8 # two minutes: slow under load is not dead
   }
   # During a release both versions run for a moment. A visitor's page, files and WebSocket have to
   # come from the same one.
@@ -87,10 +87,10 @@ resource "aws_lb_target_group" "gate" {
   deregistration_delay = 65 # longer than the gate waits for the provider, so no paid call is cut off
   health_check {
     path                = "/healthz"
-    interval            = 10
-    timeout             = 5
+    interval            = 15
+    timeout             = 12
     healthy_threshold   = 2
-    unhealthy_threshold = 3
+    unhealthy_threshold = 8 # two minutes: slow under load is not dead
   }
 }
 
@@ -139,8 +139,8 @@ data "aws_cloudfront_cache_policy" "managed" {
 }
 
 data "aws_cloudfront_origin_request_policy" "visitor" {
-  # Passes everything on, and adds CloudFront-Viewer-Address, which visitors cannot set themselves.
-  name = "Managed-AllViewerAndCloudFrontHeaders-2022-06"
+  # Passes everything on. CloudFront adds the visitor's address to the end of X-Forwarded-For.
+  name = "Managed-AllViewer"
 }
 
 resource "aws_cloudfront_distribution" "this" {

@@ -141,6 +141,27 @@ def test_the_switch_stops_reservations_and_nothing_else(make_ledger):
     assert book.reserve("b", 1, NOON) is Verdict.OK
 
 
+def test_one_visitor_gets_a_share_and_the_others_keep_theirs(make_ledger):
+    book = make_ledger(100, 1_000, 30)
+    assert book.reserve("a", 20, NOON, "ann") is Verdict.OK
+    assert book.reserve("b", 11, NOON, "ann") is Verdict.VISITOR
+    assert book.reserve("c", 31, NOON, "bob") is Verdict.VISITOR
+    assert book.spent(NOON) == Spent(20, 20)  # a refusal books nothing anywhere
+    assert book.settle("a", 5) is True
+    assert book.reserve("d", 25, NOON, "ann") is Verdict.OK  # what the first call did not use is his again
+    assert book.reserve("e", 1, NOON, "ann") is Verdict.VISITOR
+    assert book.reserve("f", 30, NOON, "bob") is Verdict.OK
+    assert book.reserve("g", 25, NOON + timedelta(days=1), "ann") is Verdict.OK
+    assert book.spent(NOON).day == 60
+
+
+def test_the_shares_together_still_stop_at_the_day(make_ledger):
+    book = make_ledger(100, 1_000, 40)
+    verdicts = [book.reserve(str(n), 40, NOON, f"visitor-{n}") for n in range(4)]
+    assert verdicts == [Verdict.OK, Verdict.OK, Verdict.DAY, Verdict.DAY]
+    assert book.reserve("x", 41, NOON, "new") is Verdict.DAY  # the reason that also holds tomorrow's visitor back
+
+
 def test_a_backup_restores_every_total_and_refuses_to_mix(dynamo):
     import uuid
 
@@ -169,24 +190,28 @@ steps = st.lists(st.tuples(st.integers(0, 60), st.integers(0, 60), st.booleans()
 
 
 @settings(max_examples=400, deadline=None)
-@given(steps, st.integers(0, 150), st.integers(0, 400))
-def test_no_order_of_events_goes_over_a_limit(events, daily, monthly):
+@given(steps, st.integers(0, 150), st.integers(0, 400), st.integers(0, 150))
+def test_no_order_of_events_goes_over_a_limit(events, daily, monthly, each):
     """Any mix of reserving, settling late or never, and days passing."""
-    book, now, open_calls = MemoryLedger(daily, monthly), NOON, []
+    book, now, open_calls = MemoryLedger(daily, monthly, each), NOON, []
     real: dict[tuple[str, str], int] = {}
+    shares: dict[tuple[str, str], int] = {}
     for number, (amount, cost, finish, hours) in enumerate(events):
         now += timedelta(hours=hours)
-        if book.reserve(str(number), amount, now) is Verdict.OK:
-            open_calls.append((str(number), min(cost, amount), now))
+        who = f"visitor-{number % 3}"
+        if book.reserve(str(number), amount, now, who) is Verdict.OK:
+            open_calls.append((str(number), min(cost, amount), now, who))
         if finish and open_calls:
-            call_id, actual, began = open_calls.pop(cost % len(open_calls))
+            call_id, actual, began, who = open_calls.pop(cost % len(open_calls))
             assert book.settle(call_id, actual)
             for period in (("day", f"{began:%Y%m%d}"), ("month", f"{began:%Y%m}")):
                 real[period] = real.get(period, 0) + actual
+            shares[who, f"{began:%Y%m%d}"] = shares.get((who, f"{began:%Y%m%d}"), 0) + actual
         spent = book.spent(now)
         assert 0 <= spent.day <= daily
         assert 0 <= spent.month <= monthly
     assert all(total <= (daily if kind == "day" else monthly) for (kind, _), total in real.items())
+    assert all(total <= each for total in shares.values())
 
 
 @settings(max_examples=25, deadline=None)
@@ -198,11 +223,11 @@ def test_both_ledgers_agree(dynamo, events):
 
     table = f"test-{uuid.uuid4().hex}"
     create_table(dynamo, table)
-    books = (MemoryLedger(100, 260), DynamoLedger(dynamo, table, 100, 260))
+    books = (MemoryLedger(100, 260, 70), DynamoLedger(dynamo, table, 100, 260, 70))
     now, open_calls = NOON, []
     for number, (amount, cost, finish, hours) in enumerate(events[:15]):
         now += timedelta(hours=hours)
-        verdicts = [book.reserve(str(number), amount, now) for book in books]
+        verdicts = [book.reserve(str(number), amount, now, f"visitor-{number % 2}") for book in books]
         assert verdicts[0] is verdicts[1]
         if verdicts[0] is Verdict.OK:
             open_calls.append((str(number), min(cost, amount)))

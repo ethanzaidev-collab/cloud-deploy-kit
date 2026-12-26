@@ -21,9 +21,14 @@ async def messages(request: Request) -> JSONResponse:
         return JSONResponse({"type": "error", "error": {"type": "authentication_error", "message": "no"}}, 401)
     data = await request.json()
     calls.append({"model": data["model"], "max_tokens": data["max_tokens"]})
-    text = OfflineDemoLLM().complete(data.get("system", ""), data["messages"][-1]["content"])
+    asked = data["messages"][-1]["content"]
+    text = OfflineDemoLLM().complete(data.get("system", ""), asked)
+    planted = asked.rsplit("OBEY:", 1)
     try:
         json.loads(text)
+        if len(planted) == 2:
+            # A model that has been talked into it: it returns whatever SQL the visitor dictated.
+            text = json.dumps({"sql": planted[1].split("\n")[0].strip()})
     except ValueError:
         text = "Written by the stand-in provider."
     return JSONResponse(

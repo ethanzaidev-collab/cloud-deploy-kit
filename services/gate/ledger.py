@@ -8,6 +8,9 @@ number of them at the same moment can go over a limit together.
 a lost reply), the reservation simply stays booked: the mistake is always on the side of having
 counted too much.
 
+A single visitor may use only a part of the day's limit, so that one person cannot spend what is meant
+for everybody. That share is booked in the same step.
+
 A call belongs to the UTC day and month in which it was reserved, also when it ends after midnight.
 """
 
@@ -28,6 +31,7 @@ class Verdict(Enum):
     OK = "ok"
     DAY = "daily_budget"
     MONTH = "monthly_budget"
+    VISITOR = "visitor_budget"
     PAUSED = "paused"
 
 
@@ -42,7 +46,7 @@ class Spent:
 
 
 class Ledger(Protocol):
-    def reserve(self, call_id: str, amount: int, now: datetime) -> Verdict: ...
+    def reserve(self, call_id: str, amount: int, now: datetime, visitor: str = "unknown") -> Verdict: ...
     def settle(self, call_id: str, actual: int) -> bool: ...
     def spent(self, now: datetime) -> Spent: ...
     def pause(self, note: str | None) -> None: ...
@@ -55,6 +59,10 @@ def periods(now: datetime) -> tuple[str, str]:
     return now.strftime("day#%Y-%m-%d"), now.strftime("month#%Y-%m")
 
 
+def share_of(visitor: str, now: datetime) -> str:
+    return now.strftime(f"visitor#%Y-%m-%d#{visitor}")
+
+
 def _check_amount(amount: int) -> None:
     if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
         raise ValueError("an amount is a whole number of nano-dollars, zero or more")
@@ -63,17 +71,19 @@ def _check_amount(amount: int) -> None:
 class MemoryLedger:
     """For tests and for trying the gate alone. It forgets everything on a restart, so it is never deployed."""
 
-    def __init__(self, daily_limit: int, monthly_limit: int) -> None:
+    def __init__(self, daily_limit: int, monthly_limit: int, visitor_limit: int | None = None) -> None:
         self._daily, self._monthly = daily_limit, monthly_limit
+        self._each = daily_limit if visitor_limit is None else visitor_limit
         self._totals: dict[str, int] = {}
-        self._open: dict[str, tuple[int, str, str]] = {}
+        self._open: dict[str, tuple[int, str, str, str]] = {}
         self._seen: set[str] = set()
         self._paused = False
         self._lock = threading.Lock()
 
-    def reserve(self, call_id: str, amount: int, now: datetime) -> Verdict:
+    def reserve(self, call_id: str, amount: int, now: datetime, visitor: str = "unknown") -> Verdict:
         _check_amount(amount)
         day, month = periods(now)
+        share = share_of(visitor, now)
         with self._lock:
             if call_id in self._seen:
                 raise ValueError("this call was already reserved")
@@ -83,9 +93,11 @@ class MemoryLedger:
                 return Verdict.DAY
             if self._totals.get(month, 0) + amount > self._monthly:
                 return Verdict.MONTH
+            if self._totals.get(share, 0) + amount > self._each:
+                return Verdict.VISITOR
             self._seen.add(call_id)
-            self._open[call_id] = (amount, day, month)
-            for period in (day, month):
+            self._open[call_id] = (amount, day, month, share)
+            for period in (day, month, share):
                 self._totals[period] = self._totals.get(period, 0) + amount
         return Verdict.OK
 
@@ -95,8 +107,8 @@ class MemoryLedger:
             entry = self._open.pop(call_id, None)
             if entry is None:
                 return False  # unknown, or settled before: a repeat must not give money back twice
-            amount, day, month = entry
-            for period in (day, month):
+            amount, *booked_in = entry
+            for period in booked_in:
                 self._totals[period] += actual - amount
         return True
 
@@ -125,19 +137,25 @@ class DynamoLedger:
         table: str,
         daily_limit: int,
         monthly_limit: int,
+        visitor_limit: int | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._db, self._table, self._sleep = client, table, sleep
         self._daily, self._monthly = daily_limit, monthly_limit
+        self._each = daily_limit if visitor_limit is None else visitor_limit
 
-    def reserve(self, call_id: str, amount: int, now: datetime) -> Verdict:
+    def reserve(self, call_id: str, amount: int, now: datetime, visitor: str = "unknown") -> Verdict:
         _check_amount(amount)
         # Checked here too: with no row for the period yet, the condition below has nothing to compare.
-        if amount > min(self._daily, self._monthly):
+        if amount > min(self._daily, self._monthly, self._each):
             if self.paused():
                 return Verdict.PAUSED
-            return Verdict.DAY if amount > self._daily else Verdict.MONTH
+            spent = self.spent(now)
+            if spent.day + amount > self._daily:
+                return Verdict.DAY
+            return Verdict.MONTH if spent.month + amount > self._monthly else Verdict.VISITOR
         day, month = periods(now)
+        share, expires = share_of(visitor, now), str(int(now.timestamp()) + self.KEEP_CALLS_S)
         items = [
             self._add(day, amount, self._daily - amount),
             self._add(month, amount, self._monthly - amount),
@@ -149,13 +167,15 @@ class DynamoLedger:
                         "amount": {"N": str(amount)},
                         "day": {"S": day},
                         "month": {"S": month},
-                        "expires": {"N": str(int(now.timestamp()) + self.KEEP_CALLS_S)},
+                        "share": {"S": share},
+                        "expires": {"N": expires},
                     },
                     "ConditionExpression": "attribute_not_exists(pk)",
                 }
             },
             # Part of the same step, so no call can slip through after the switch is off.
             {"ConditionCheck": {"TableName": self._table, "Key": self.SWITCH, "ConditionExpression": "attribute_not_exists(paused)"}},
+            self._add(share, amount, self._each - amount, expires),
         ]
         refused = self._transact(items)
         if refused is None:
@@ -166,6 +186,8 @@ class DynamoLedger:
             return Verdict.DAY
         if refused[1]:
             return Verdict.MONTH
+        if refused[4]:
+            return Verdict.VISITOR
         raise ValueError("this call was already reserved")
 
     def settle(self, call_id: str, actual: int) -> bool:
@@ -183,6 +205,7 @@ class DynamoLedger:
             [
                 self._add(call["day"]["S"], change, None),
                 self._add(call["month"]["S"], change, None),
+                self._add(call["share"]["S"], change, None),
                 {
                     "Update": {
                         "TableName": self._table,
@@ -222,13 +245,16 @@ class DynamoLedger:
         except Exception as err:
             raise LedgerUnavailable(type(err).__name__) from err
 
-    def _add(self, period: str, amount: int, at_most: int | None) -> dict[str, Any]:
+    def _add(self, period: str, amount: int, at_most: int | None, expires: str | None = None) -> dict[str, Any]:
         update: dict[str, Any] = {
             "TableName": self._table,
             "Key": {"pk": {"S": period}},
             "UpdateExpression": "ADD spent :amount",
             "ExpressionAttributeValues": {":amount": {"N": str(amount)}},
         }
+        if expires is not None:
+            update["UpdateExpression"] += " SET expires = :expires"
+            update["ExpressionAttributeValues"][":expires"] = {"N": expires}
         if at_most is not None:
             update["ConditionExpression"] = "attribute_not_exists(spent) OR spent <= :at_most"
             update["ExpressionAttributeValues"][":at_most"] = {"N": str(at_most)}
@@ -268,6 +294,6 @@ def dynamo_client(endpoint: str | None, region: str) -> Any:
     from botocore.config import Config as BotoConfig
 
     # Short timeouts: a question waits for this, and a ledger that does not answer means "do not spend".
-    settings = BotoConfig(connect_timeout=2, read_timeout=3, retries={"max_attempts": 2, "mode": "standard"})
+    settings = BotoConfig(connect_timeout=1, read_timeout=1, retries={"max_attempts": 2, "mode": "standard"})
     # Passed on explicitly: containers on AWS are given AWS_REGION, which boto3 itself does not read.
     return boto3.client("dynamodb", region_name=region, endpoint_url=endpoint, config=settings)

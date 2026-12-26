@@ -93,8 +93,10 @@ module "web" {
         EDGE_PUBLIC_ORIGIN = local.site_url
         EDGE_APP_HOST      = "127.0.0.1" # containers of one task share a network address
         EDGE_GATE_URL      = local.gate_url
-        # CloudFront overwrites this header. The balancer is the only thing that can connect.
-        EDGE_CLIENT_HEADER   = "CloudFront-Viewer-Address"
+        # CloudFront adds the visitor's address to the end of this header, then the balancer adds
+        # CloudFront's. Whatever a visitor writes into it stands before those two.
+        EDGE_CLIENT_HEADER   = "X-Forwarded-For"
+        EDGE_CLIENT_HOPS     = "2"
         EDGE_TRUSTED_PROXIES = join(",", module.network.private_cidrs)
       }
       health_path = "http://127.0.0.1:${local.edge_port}/healthz"
@@ -141,6 +143,7 @@ module "gate" {
       GATE_MODELS            = var.model
       GATE_DAILY_LIMIT_USD   = tostring(var.daily_limit_usd)
       GATE_MONTHLY_LIMIT_USD = tostring(var.monthly_limit_usd)
+      GATE_VISITOR_PERCENT   = tostring(var.visitor_percent)
       GATE_LEDGER_TABLE      = module.ledger.table
       AWS_REGION             = var.region
     }

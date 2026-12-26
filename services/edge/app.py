@@ -33,6 +33,7 @@ from common.trace import span
 
 from .clients import Buckets, Connections, source_of
 from .config import Config, from_env
+from .messages import is_cheap, refused
 
 HERE = Path(__file__).parent / "public"
 
@@ -46,7 +47,7 @@ REFUSED = Counter("edge_refused_total", "Requests and connections turned away", 
 # Counters start at zero, not at their first event: see the note in gate/app.py.
 for _status in ("2xx", "4xx", "5xx"):
     REQUESTS.labels(_status)
-for _why in ("path", "request_rate", "origin", "connections", "message_size"):
+for _why in ("path", "request_rate", "origin", "connections", "message_size", "message_kind"):
     REFUSED.labels(_why)
 
 # The parts of Streamlit that a browser needs. Everything else stays inside: its metrics, uploads,
@@ -95,20 +96,23 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
         transport=transport,
         trust_env=False,
     )
-    gate_http = httpx.AsyncClient(base_url=config.gate_url, timeout=4.0, transport=transport, trust_env=False)
+    gate_http = httpx.AsyncClient(base_url=config.gate_url, timeout=1.0, transport=transport, trust_env=False)
     requests = Buckets(config.http_burst, config.http_per_second)
     # Files that never change are cheap to serve, and a page that is refused some of them is broken.
     files = Buckets(config.static_burst, config.static_per_second)
     messages = Buckets(config.message_burst, config.messages_per_second)
+    signals = Buckets(config.http_burst, config.http_per_second)
     connections = Connections(config.ws_per_source, config.ws_total)
     salt = secrets.token_bytes(16)
-    status_cache: dict[str, object] = {"at": -1e9, "value": None}
-    status_lock = asyncio.Lock()
+    status_cache: dict[str, object] = {"at": -1e9, "value": {"mode": "unknown", "reason": None, "used_today": None}}
+    refreshing: set[asyncio.Task[None]] = set()
+    start_page: dict[str, object] = {"at": -1e9, "body": b""}
+    page_task: asyncio.Task[None] | None = None
 
     def source(connection: Request | WebSocket) -> str:
         peer = connection.client.host if connection.client else None
-        header = connection.headers.get(config.client_header) if config.client_header else None
-        return source_of(peer, header, config.trusted_proxies)
+        headers = connection.headers.getlist(config.client_header) if config.client_header else []
+        return source_of(peer, headers, config.trusted_proxies, config.client_hops)
 
     def alias(key: str) -> str:
         """Tells sources apart in the log of this process without writing down an address."""
@@ -122,20 +126,47 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
         response.headers["x-request-id"] = trace
         return response
 
+    async def ask_gate() -> None:
+        try:
+            reply = await gate_http.get("/status")
+            data = reply.json() if reply.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError):
+            data = {}
+        value = {name: data.get(name) for name in ("mode", "reason", "used_today")}
+        value["mode"] = value["mode"] or "unknown"
+        if isinstance(value["used_today"], (int, float)):
+            LEDGER_USED.set(value["used_today"])
+        status_cache.update(at=time.monotonic(), value=value)
+
     async def budget() -> dict[str, object]:
-        async with status_lock:
-            if time.monotonic() - float(status_cache["at"]) > 3:  # type: ignore[arg-type]
-                try:
-                    reply = await gate_http.get("/status")
-                    data = reply.json() if reply.status_code == 200 else {}
-                except (httpx.HTTPError, ValueError):
-                    data = {}
-                value = {name: data.get(name) for name in ("mode", "reason", "used_today")}
-                value["mode"] = value["mode"] or "unknown"
-                if isinstance(value["used_today"], (int, float)):
-                    LEDGER_USED.set(value["used_today"])
-                status_cache.update(at=time.monotonic(), value=value)
-            return dict(status_cache["value"])  # type: ignore[call-overload]
+        """What the gate last said. Every page and every message asks, so a slow gate must not hold them up:
+        an answer that is a few seconds old is used while a newer one is fetched on the side."""
+        age = time.monotonic() - float(status_cache["at"])  # type: ignore[arg-type]
+        if age > 3 and not refreshing:
+            task = asyncio.create_task(ask_gate())
+            refreshing.add(task)
+            task.add_done_callback(refreshing.discard)
+        if age > 10 and refreshing:
+            await asyncio.wait(set(refreshing), timeout=1.0)
+        return dict(status_cache["value"])  # type: ignore[call-overload]
+
+    async def load_start_page() -> None:
+        # Without a single header from the visitor: nobody can shape what others get.
+        reply = await app_http.get("/", headers={"host": config.public_host, "accept": "text/html", "accept-encoding": "identity"})
+        if reply.status_code != 200 or reply.content.count(b"</head>") != 1:
+            raise httpx.HTTPError("this is not the start page")
+        start_page.update(at=time.monotonic(), body=reply.content.replace(b"</head>", STRIP))
+
+    async def current_start_page() -> bytes:
+        """The same for everybody, so page requests do not have to reach the application, nor wait for it when it is busy."""
+        nonlocal page_task
+        age = time.monotonic() - float(start_page["at"])  # type: ignore[arg-type]
+        if age > 5 and (page_task is None or page_task.done()):
+            page_task = asyncio.create_task(load_start_page())
+            page_task.add_done_callback(lambda task: task.cancelled() or task.exception())
+        if age > 30 and page_task is not None:
+            await asyncio.shield(page_task)
+        return start_page["body"]  # type: ignore[return-value]
 
     async def answer(request: Request, path: str) -> Response:
         if path == "/healthz":
@@ -144,16 +175,17 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
             # For the load balancer: a release whose application does not come up must never get visitors.
             try:
                 # Not the gate: it is a service of its own, and restarting this one would not mend it.
-                ready = (await app_http.get("/_stcore/health", timeout=3.0)).status_code == 200
+                ready = (await app_http.get("/_stcore/health", timeout=10.0)).status_code == 200
             except httpx.HTTPError:
                 ready = False
             return JSONResponse({"status": "ok" if ready else "not ready"}, 200 if ready else 503)
         if path == "/demo/status":
-            return JSONResponse(await budget(), headers={"cache-control": "no-store"})
+            return JSONResponse(await budget() | {"full": connections.total >= config.ws_total}, headers={"cache-control": "no-store"})
         if path in ("/demo/strip.js", "/demo/strip.css"):
             kind = "text/javascript" if path.endswith("js") else "text/css"
             return Response((HERE / path.rsplit("/", 1)[1]).read_bytes(), media_type=kind, headers={"cache-control": "no-cache"})
-        if not ALLOWED.fullmatch(path) or ".." in path:
+        # The client library below tidies dots away, and what it asks for must be what was checked here.
+        if not ALLOWED.fullmatch(path) or ".." in path or "." in path.split("/"):
             REFUSED.labels("path").inc()
             return PlainTextResponse("Not found", 404)
 
@@ -163,29 +195,22 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
         forward = {name: request.headers[name] for name in SEND_ON if name in request.headers}
         forward |= {"host": config.public_host, "accept-encoding": "identity"}
         try:
+            if path == "/":
+                return Response(await current_start_page(), media_type="text/html", headers={"cache-control": "no-cache"})
             reply = await app_http.send(app_http.build_request("GET", path, headers=forward), stream=True)
         except httpx.HTTPError as err:
             log("app_unreachable", service="edge", level="error", error=type(err).__name__)
             return PlainTextResponse("The demo is starting or restarting. Please reload in a moment.", 503, headers={"retry-after": "5"})
         back = {name: reply.headers[name] for name in PASS_BACK if name in reply.headers}
-        if path == "/":
-            page = await reply.aread()
-            await reply.aclose()
-            if page.count(b"</head>") == 1:
-                page = page.replace(b"</head>", STRIP)
-            for name in ("content-length", "etag", "last-modified"):
-                back.pop(name, None)
-            response: Response = Response(page, reply.status_code, headers=back | {"cache-control": "no-cache"})
-        else:
 
-            async def body():
-                try:
-                    async for chunk in reply.aiter_raw():
-                        yield chunk
-                finally:
-                    await reply.aclose()
+        async def body():
+            try:
+                async for chunk in reply.aiter_raw():
+                    yield chunk
+            finally:
+                await reply.aclose()
 
-            response = StreamingResponse(body(), reply.status_code, headers=back)
+        response = StreamingResponse(body(), reply.status_code, headers=back)
         for cookie in reply.headers.get_list("set-cookie"):
             if config.secure and "secure" not in cookie.lower().replace(" ", "").split(";"):
                 cookie += "; Secure"
@@ -194,7 +219,8 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
 
     async def http(request: Request) -> Response:
         path, key = request.url.path, source(request)
-        quiet = path in ("/healthz", "/readyz")
+        # Only our own balancer asks without a visitor's address. Anyone else who asks is counted.
+        quiet = path in ("/healthz", "/readyz") and not (config.client_header and config.client_header in request.headers)
         with span("page request", "edge", path=path[:200]) as this:
             started = time.monotonic()
             if not quiet and not (files if path.startswith(("/static/", "/demo/strip")) else requests).allow(key):
@@ -239,7 +265,8 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
         try:
             offered = [p.strip() for p in visitor.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
             # The application names this session in its own log lines, which ties a question to its visit.
-            extra = {"x-session": session}
+            # The second name stands for the source, so that the gate can give each a share of the budget.
+            extra = {"x-session": session, "x-visitor": alias(key)}
             if "cookie" in visitor.headers:
                 extra["cookie"] = visitor.headers["cookie"]
             try:
@@ -277,7 +304,11 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
                         if len(data) > config.max_message:
                             REFUSED.labels("message_size").inc()
                             return 1009
-                        wait = messages.delay(key)
+                        why = refused(data)
+                        if why:
+                            REFUSED.labels("message_kind").inc()
+                            log("message_refused", service="edge", level="warning", client=alias(key), kind=why)
+                        wait = (signals if is_cheap(data) else messages).delay(key)
                         MESSAGES.labels("slowed" if wait else "passed").inc()
                         if wait:
                             if not slowed:
@@ -288,6 +319,10 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
                             await asyncio.sleep(wait)
                         if (await budget())["mode"] == "paused":
                             return 1001
+                        if why == "malformed":
+                            return 1002
+                        if why:
+                            continue
                         count += 1
                         await inside.send(data)
 

@@ -51,7 +51,7 @@ data "aws_iam_policy_document" "gate" {
     condition {
       test     = "ForAllValues:StringLike"
       variable = "dynamodb:LeadingKeys"
-      values   = ["day#*", "month#*", "call#*"]
+      values   = ["day#*", "month#*", "call#*", "visitor#*"]
     }
     condition {
       test     = "Null"

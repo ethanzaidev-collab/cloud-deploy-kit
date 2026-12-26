@@ -1,4 +1,4 @@
-.PHONY: setup app lint test mutants build up up-full up-fake smoke smoke-fake tools scan secrets infra cost logs down clean
+.PHONY: setup app lint test mutants build up up-full up-fake smoke smoke-fake load drills tools scan secrets infra cost logs down clean
 COMPOSE = docker compose --env-file deploy/pins.env $(if $(wildcard .env),--env-file .env)
 FULL = $(COMPOSE) -f compose.yml -f compose.monitoring.yml
 FAKE = $(FULL) -f compose.fake-provider.yml
@@ -37,13 +37,21 @@ up-full: build  ## The same with metrics, alerts and traces on http://localhost:
 	$(FULL) up -d --wait
 
 up-fake: build  ## As up-full, with a stand-in model provider and a limit of a few cents
-	ARCHIVE_EVERY_S=3 GATE_DAILY_LIMIT_USD=0.10 $(FAKE) up -d --wait
+	ARCHIVE_EVERY_S=3 GATE_DAILY_LIMIT_USD=$${GATE_DAILY_LIMIT_USD:-0.40} GATE_VISITOR_PERCENT=$${GATE_VISITOR_PERCENT:-100} $(FAKE) up -d --wait
 
 smoke:  ## Drive the running stack through a real browser
 	KIT_STACK=offline $(PY) -m pytest -q tests/e2e
 
 smoke-fake:
 	KIT_STACK=fake $(PY) -m pytest -q tests/e2e
+
+load: build  ## Visitors and a flood, against the stack at the size it has on AWS; about ten minutes
+	GATE_DAILY_LIMIT_USD=1000 GATE_VISITOR_PERCENT=100 GATE_MONTHLY_LIMIT_USD=10000 $(FAKE) -f compose.cloud-size.yml up -d --wait
+	$(PY) scripts/record_visit.py
+	$(PY) scripts/load_test.py $(ARGS)
+
+drills: build  ## Break the stack in eleven ways and time each recovery; about six minutes
+	$(PY) scripts/drills.py $(ARGS)
 
 tools:  ## Scanners and OpenTofu, into .tools/bin
 	sh scripts/install_tools.sh

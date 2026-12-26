@@ -425,9 +425,10 @@ resource "azurerm_monitor_action_group" "email" {
 
 resource "azurerm_monitor_scheduled_query_rules_alert_v2" "line" {
   for_each = {
-    budget-used-up = "line.event == 'answered_offline' and line.reason endswith '_budget'"
-    money-problem  = "line.event in ('over_reservation', 'ledger_unreadable', 'reserve_failed', 'settle_failed')"
-    audit-problem  = "line.event in ('audit_log_rewritten', 'audit_log_not_stored')"
+    budget-used-up      = "line.event == 'answered_offline' and line.reason in ('daily_budget', 'monthly_budget')"
+    money-problem       = "line.event in ('over_reservation', 'ledger_unreadable', 'reserve_failed', 'settle_failed')"
+    model-not-answering = "line.event in ('upstream_refused', 'upstream_unreachable', 'upstream_failed')"
+    audit-problem       = "line.event in ('audit_log_rewritten', 'audit_log_not_stored')"
   }
   name                    = "${var.name}-${each.key}"
   resource_group_name     = azurerm_resource_group.this.name

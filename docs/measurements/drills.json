@@ -1,0 +1,86 @@
+[
+ {
+  "drill": "The application crashes",
+  "expected": "a new container within seconds; open conversations are lost",
+  "actual": "a new visitor is then answered with the model",
+  "page_gone_s": 0.0,
+  "not_ready_s": 1.0
+ },
+ {
+  "drill": "The edge crashes",
+  "expected": "the page is gone until the container is back",
+  "actual": "a new visitor is then answered with the model",
+  "page_gone_s": 0.8,
+  "not_ready_s": 0.8
+ },
+ {
+  "drill": "The gate crashes",
+  "expected": "the page stays; a question fails until the gate is back",
+  "actual": "answered with the model; the ledger kept its total",
+  "page_gone_s": 0.0,
+  "not_ready_s": 0.0,
+  "service_back_s": 1.4
+ },
+ {
+  "drill": "The ledger hangs",
+  "expected": "no paid call; visitors get offline answers; back to the model by itself",
+  "actual": "during: answered offline after 4.1 s, no paid call; after: answered with the model",
+  "page_gone_s": 0.0,
+  "not_ready_s": 0.0,
+  "service_back_s": 10.9
+ },
+ {
+  "drill": "The model provider is gone",
+  "expected": "the page stays; the visitor sees an error, not a broken page; the money comes back",
+  "actual": "during: the visitor reads \"The language model could not be reached. Please try again.\" after 1.1 s; booked nothing; after: answered with the model",
+  "page_gone_s": 0.0,
+  "not_ready_s": 0.0,
+  "service_back_s": 0.4
+ },
+ {
+  "drill": "The model key was withdrawn",
+  "expected": "the visitor sees an error; nothing is booked; an alarm says so; a new key ends it",
+  "actual": "during: the visitor reads \"The language model could not be reached. Please try again.\"; booked nothing; alarm 10.1 s after the first question; after: answered with the model",
+  "page_gone_s": 0.0,
+  "not_ready_s": 0.0,
+  "service_back_s": 6.8
+ },
+ {
+  "drill": "The disk with the audit log is full",
+  "expected": "no answer without a record: the application refuses; it answers again once there is room",
+  "actual": "before: answered with the model; at question 4: the visitor reads \"This answer was withheld because it could not be written to the audit log.\"; after: answered with the model; BROKEN: line 5 is not a valid entry",
+  "page_gone_s": 0.0,
+  "not_ready_s": 0.0,
+  "service_back_s": 1.7
+ },
+ {
+  "drill": "The ledger is lost and restored from an export",
+  "expected": "the same totals as before",
+  "actual": "it was empty, then the same totals, 34 rows; answered with the model",
+  "page_gone_s": 0.0,
+  "not_ready_s": 0.0,
+  "service_back_s": 2.6
+ },
+ {
+  "drill": "The site's containers and their disk are lost",
+  "expected": "a new, empty audit log; everything stored until then is in the archive, unbroken",
+  "actual": "14 of 14 entries in the archive, 14 entries verified in 0.3 s; answered with the model",
+  "page_gone_s": 0.0,
+  "not_ready_s": 2.6,
+  "service_back_s": 8.4
+ },
+ {
+  "drill": "A release that does not start",
+  "expected": "it is reported as failed, and going back brings the page back",
+  "actual": "reported as failed after 2.7 s; after going back: answered with the model",
+  "page_gone_s": 0.0,
+  "not_ready_s": 3.6,
+  "service_back_s": 5.7
+ },
+ {
+  "drill": "A cold start of the whole stack",
+  "expected": "from nothing to a page that answers, images already built",
+  "actual": "answered with the model",
+  "service_back_s": 19.6
+ }
+]

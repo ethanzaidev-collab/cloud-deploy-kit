@@ -1,0 +1,9 @@
+# For the drill "disk full": the audit log on a disk of two megabytes, in memory.
+services:
+  app: {volumes: !override ["small-audit:/var/audit"]}
+  archive: {volumes: !override ["small-audit:/var/audit:ro", "archive:/srv/bucket"]}
+
+volumes:
+  small-audit:
+    name: cloud-deploy-kit-small-audit
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=2m,uid=10001,gid=10001"}

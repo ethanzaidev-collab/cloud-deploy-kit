@@ -54,7 +54,7 @@ class Provider:
 class Gate:
     def __init__(self, settings: Config, provider: Provider, ledger=None, now: datetime = NOON) -> None:
         self.now = now
-        self.book = ledger or MemoryLedger(settings.daily_limit, settings.monthly_limit)
+        self.book = ledger or MemoryLedger(settings.daily_limit, settings.monthly_limit, settings.visitor_limit)
         self.app = create_app(settings, self.book, httpx.MockTransport(provider), lambda: self.now)
 
     async def send(self, *bodies: object) -> list[httpx.Response]:
@@ -128,6 +128,36 @@ def test_a_burst_cannot_get_past_the_limit_while_calls_are_in_flight():
     assert sum(r.headers["x-gate-mode"] == "live" for r in replies) == len(provider.requests)
 
 
+@pytest.mark.parametrize("other", ["bbbbbbbbbb", None])
+def test_one_visitor_cannot_use_up_the_budget_of_the_others(other):
+    provider = Provider()
+    gate = Gate(config(visitor_percent=20), provider)
+
+    async def ask(names: list[str | None]) -> list[httpx.Response]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(gate.app), base_url="http://gate") as client:
+            body = question(messages=[{"role": "user", "content": "Question: Why?"}])
+            return [await client.post("/v1/messages", json=body, headers={"x-visitor": name} if name else {}) for name in names]
+
+    replies = asyncio.run(ask(["aaaaaaaaaa"] * 120))
+    assert replies[0].headers["x-gate-mode"] == "live" and replies[-1].headers["x-gate-mode"] == "offline"
+    assert "your share" in json.loads(text_of(replies[-1]))["reason"]
+    assert gate.book.spent(NOON).day <= NANO // 5
+    assert asyncio.run(ask([other]))[0].headers["x-gate-mode"] == "live"
+    assert gate.status()["mode"] == "live"
+
+
+def test_made_up_visitor_names_share_one_allowance():
+    gate = Gate(config(visitor_percent=20), Provider())
+
+    async def ask() -> list[str]:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(gate.app), base_url="http://gate") as client:
+            names = ["", "x", "AAAAAAAAAA", "a" * 11, "a#b", "../day", *(f"name-{n}" for n in range(120))]
+            return [(await client.post("/v1/messages", json=question(), headers={"x-visitor": n})).headers["x-gate-mode"] for n in names]
+
+    assert asyncio.run(ask())[-1] == "offline"
+    assert gate.book.spent(NOON).day <= NANO // 5
+
+
 def test_paid_calls_start_again_on_the_next_day():
     provider = Provider()
     gate = Gate(config(daily_limit=nano("0.03")), provider)
@@ -175,6 +205,30 @@ def test_a_broken_ledger_stops_spending_not_the_demo():
     assert reply.status_code == 200 and reply.headers["x-gate-mode"] == "offline"
     assert provider.requests == []
     assert gate.status()["reason"] == "ledger_unavailable"
+
+
+def test_a_ledger_that_hangs_is_waited_for_once_and_then_tried_again(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("gate.app.time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+
+    class Hangs(MemoryLedger):
+        asked, down = 0, True
+
+        def reserve(self, *args):
+            self.asked += 1
+            if self.down:
+                raise LedgerUnavailable("ReadTimeoutError")
+            return super().reserve(*args)
+
+    book, provider = Hangs(NANO, NANO), Provider()
+    gate = Gate(config(), provider, book)
+    assert {gate.ask(question())[0].headers["x-gate-mode"] for _ in range(5)} == {"offline"}
+    assert book.asked == 1 and provider.requests == []
+    book.down = False
+    assert gate.status() == {"mode": "offline", "reason": "ledger_unavailable", "used_today": None}
+    now[0] += 11
+    assert gate.status()["mode"] == "live"
+    assert gate.ask(question())[0].headers["x-gate-mode"] == "live"
 
 
 def test_a_ledger_that_fails_after_the_call_keeps_the_reservation():
@@ -343,6 +397,8 @@ def test_the_gate_does_not_start_without_clear_limits():
         {"GATE_MODE": "on"},
         {"AWS_REGION": ""},
         {"GATE_MAX_BODY_BYTES": str(MAX_BODY_CEILING + 1)},
+        {"GATE_VISITOR_PERCENT": "0"},
+        {"GATE_VISITOR_PERCENT": "101"},
     ):
         with pytest.raises(ValueError):
             from_env(good | change)

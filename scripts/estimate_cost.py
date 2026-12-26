@@ -28,7 +28,7 @@ ITEMS = [
     ("Key for the state", "awskms", ("customer managed KMS key version",), 1, ""),
     ("Secret", "AWSSecretsManager", ("per Secret",), 1, ""),
     ("Five log metrics", "AmazonCloudWatch", ("metric-month for the first 10,000",), 5, ""),
-    ("Eight alarms", "AmazonCloudWatch", ("per alarm metric month (standard",), 8, ""),
+    ("Nine alarms", "AmazonCloudWatch", ("per alarm metric month (standard",), 9, ""),
     ("Logs", "AmazonCloudWatch", ("custom log data ingested in Standard",), 0.5, "assumed: 0.5 GB"),
     ("Images", "AmazonECR", ("GB-month of data storage",), 3, "assumed: 3 GB"),
 ]

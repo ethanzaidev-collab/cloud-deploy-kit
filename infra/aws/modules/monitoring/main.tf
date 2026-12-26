@@ -10,7 +10,7 @@ terraform {
 
 
 # Alarms a person should act on, one dashboard, and a warning about the bill. The services write one
-# JSON object per line; five metrics are read out of those lines.
+# JSON object per line; six metrics are read out of those lines.
 
 variable "name" { type = string }
 variable "region" { type = string }
@@ -30,17 +30,19 @@ locals {
   space = "CloudDeployKit"
   metrics = {
     BudgetUsedPercent = { group = "gate", pattern = "{ $.event = \"budget\" }", value = "$.used_percent" }
-    OfflineForBudget  = { group = "gate", pattern = "{ $.event = \"answered_offline\" && $.reason = \"*_budget\" }", value = "1" }
+    OfflineForBudget  = { group = "gate", pattern = "{ $.event = \"answered_offline\" && ($.reason = \"daily_budget\" || $.reason = \"monthly_budget\") }", value = "1" }
     MoneyProblems     = { group = "gate", pattern = "{ $.event = \"over_reservation\" || $.event = \"ledger_unreadable\" || $.event = \"reserve_failed\" || $.event = \"settle_failed\" }", value = "1" }
+    ProviderProblems  = { group = "gate", pattern = "{ $.event = \"upstream_refused\" || $.event = \"upstream_unreachable\" || $.event = \"upstream_failed\" }", value = "1" }
     AuditProblems     = { group = "web", pattern = "{ $.event = \"audit_log_rewritten\" || $.event = \"audit_log_not_stored\" }", value = "1" }
     QuestionMs        = { group = "web", pattern = "{ $.event = \"question\" }", value = "$.ms" }
   }
   alarms = {
-    budget-almost-used = { metric = "BudgetUsedPercent", statistic = "Maximum", over = 80, text = "More than 80% of a model budget is booked. Runbook: a cost alarm." }
-    budget-used-up     = { metric = "OfflineForBudget", statistic = "Sum", over = 0, text = "The model budget is used up; visitors get offline answers. Runbook: a cost alarm." }
-    money-problem      = { metric = "MoneyProblems", statistic = "Sum", over = 0, text = "The ledger failed or a price is wrong. Runbook: the ledger does not answer." }
-    audit-problem      = { metric = "AuditProblems", statistic = "Sum", over = 0, text = "The audit log was rewritten or could not be stored. Runbook: restore." }
-    slow-answers       = { metric = "QuestionMs", statistic = "p95", over = 30000, text = "One question in twenty takes longer than 30 seconds. Runbook: answers are slow." }
+    budget-almost-used  = { metric = "BudgetUsedPercent", statistic = "Maximum", over = 80, text = "More than 80% of a model budget is booked. Runbook: a cost alarm." }
+    budget-used-up      = { metric = "OfflineForBudget", statistic = "Sum", over = 0, text = "The model budget is used up; visitors get offline answers. Runbook: a cost alarm." }
+    money-problem       = { metric = "MoneyProblems", statistic = "Sum", over = 0, text = "The ledger failed or a price is wrong. Runbook: the ledger does not answer." }
+    model-not-answering = { metric = "ProviderProblems", statistic = "Sum", over = 2, text = "The model provider refuses calls or cannot be reached. Runbook: the model does not answer." }
+    audit-problem       = { metric = "AuditProblems", statistic = "Sum", over = 0, text = "The audit log was rewritten or could not be stored. Runbook: restore." }
+    slow-answers        = { metric = "QuestionMs", statistic = "p95", over = 30000, text = "One question in twenty takes longer than 30 seconds. Runbook: answers are slow." }
   }
 }
 

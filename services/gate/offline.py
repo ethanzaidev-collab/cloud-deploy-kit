@@ -19,6 +19,7 @@ REASONS = {
     "no_key": f"This demo is running without a language model, so it cannot answer free questions. {SAMPLES_WORK}",
     "daily_budget": f"Today's model budget for this demo is used up. It resets at 00:00 UTC. {SAMPLES_WORK}",
     "monthly_budget": f"This month's model budget for this demo is used up. {SAMPLES_WORK}",
+    "visitor_budget": f"You have used your share of today's model budget for this demo. It resets at 00:00 UTC. {SAMPLES_WORK}",
     "ledger_unavailable": f"This demo cannot check its model budget right now, so it is not calling the model. {SAMPLES_WORK}",
 }
 

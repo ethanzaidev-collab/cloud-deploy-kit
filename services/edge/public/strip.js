@@ -6,11 +6,13 @@
     monthly_budget: "This month's model budget is used up: sample questions work",
     ledger_unavailable: "Model budget cannot be checked: sample questions work",
   };
+  const ABOUT = "Personal demo on synthetic data. Questions are logged: leave out personal details.";
+  const FULL = "The demo is full at the moment. This page connects by itself when somebody leaves.";
   const strip = document.createElement("div");
   strip.id = "demo-strip";
   strip.setAttribute("role", "note");
   const about = document.createElement("span");
-  about.textContent = "Personal demo on synthetic data. Questions are logged: leave out personal details.";
+  about.textContent = ABOUT;
   const budget = document.createElement("span");
   budget.className = "budget";
   budget.setAttribute("aria-live", "polite");
@@ -31,6 +33,7 @@
       if (reply.ok) state = await reply.json();
     } catch { /* shown as unknown below */ }
     strip.dataset.mode = state.mode;
+    about.textContent = state.full && !document.querySelector('[data-testid="stChatInput"]') ? FULL : ABOUT;
     const used = typeof state.used_today === "number" ? Math.min(1, Math.max(0, state.used_today)) : null;
     fill.style.width = state.mode === "offline" ? "100%" : `${(used ?? 0) * 100}%`;
     if (state.mode === "offline") budget.textContent = REASONS[state.reason] ?? "Offline mode: sample questions work";

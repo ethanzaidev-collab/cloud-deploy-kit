@@ -37,8 +37,14 @@ MUTANTS = [
     ("the address header is believed from anyone", "edge/clients.py", " and any(address in network for network in trusted)", ""),
     ("a flood is not slowed", "edge/app.py", "await asyncio.sleep(wait)", "await asyncio.sleep(0)"),
     ("other sites may open a session", "edge/app.py", 'if visitor.headers.get("origin") != config.public_origin:', "if False:"),
-    ("every path is forwarded", "edge/app.py", 'if not ALLOWED.fullmatch(path) or ".." in path:', "if False:"),
-    ("dot-dot is not refused", "edge/app.py", 'if not ALLOWED.fullmatch(path) or ".." in path:', "if not ALLOWED.fullmatch(path):"),
+    ("every path is forwarded", "edge/app.py", 'if not ALLOWED.fullmatch(path) or ".." in path or "." in path.split("/"):', "if False:"),
+    (
+        "dot-dot is not refused",
+        "edge/app.py",
+        'if not ALLOWED.fullmatch(path) or ".." in path or "." in path.split("/"):',
+        'if not ALLOWED.fullmatch(path) or "." in path.split("/"):',
+    ),
+    ("a single dot is tidied away after the check", "edge/app.py", ' or "." in path.split("/"):', ":"),
     ("the switch is not part of the booking", "gate/ledger.py", '"ConditionExpression": "attribute_not_exists(paused)"', '"ConditionExpression": "attribute_not_exists(nothing)"'),
     (
         "a paused demo still forwards questions",
@@ -50,6 +56,18 @@ MUTANTS = [
     ("a rewritten audit log replaces the stored one", "archive/run.py", "            self._part += 1\n", ""),
     ("counters appear with their first event", "gate/app.py", "    REPLIES.labels(_outcome)\n", "    pass\n"),
     ("closed connections keep their place", "edge/app.py", "            connections.leave(key)\n", ""),
+    ("any visitor may empty the shared cache", "edge/messages.py", "ALLOWED = {7, 11, 17}", "ALLOWED = {5, 7, 11, 17}"),
+    ("a forbidden message hides behind an allowed one", "edge/messages.py", "bad = sorted(found - ALLOWED)", "bad = [] if found & ALLOWED else sorted(found)"),
+    ("the visitor's own entry in the address header counts", "edge/clients.py", "entries[-hops]", "entries[0]"),
+    ("one visitor may use the whole budget", "gate/ledger.py", "self._add(share, amount, self._each - amount, expires)", "self._add(share, amount, self._daily - amount, expires)"),
+    ("a visitor's share never gets change back", "gate/ledger.py", '                self._add(call["share"]["S"], change, None),\n', ""),
+    ("a made-up visitor name gets a share of its own", "gate/app.py", 'given if _VISITOR.fullmatch(given) else "unknown"', 'given or "unknown"'),
+    ("a visitor may ask for the health page without end", "edge/app.py", " and not (config.client_header and config.client_header in request.headers)", ""),
+    ("every call waits for a ledger that hangs", "gate/app.py", "if time.monotonic() < ledger_rests_until:", "if False:"),
+    ("every message waits for a slow gate", "edge/app.py", "if age > 10 and refreshing:", "if refreshing:"),
+    ("every page request reaches the application", "edge/app.py", "if age > 5 and (page_task", "if age > -1 and (page_task"),
+    ("a busy application holds up the page", "edge/app.py", "if age > 30 and page_task is not None:", "if page_task is not None:"),
+    ("an open page uses up the allowance for questions", "edge/app.py", "(signals if is_cheap(data) else messages).delay(key)", "messages.delay(key)"),
 ]
 
 

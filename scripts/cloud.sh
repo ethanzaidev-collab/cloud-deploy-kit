@@ -53,6 +53,7 @@ account=$(aws sts get-caller-identity --query Account --output text) || stop "No
 export TF_VAR_region="$AWS_REGION" TF_VAR_github_owner_id="$GITHUB_OWNER_ID" TF_VAR_github_repository_id="$GITHUB_REPOSITORY_ID"
 export TF_VAR_alert_email="$ALERT_EMAIL" TF_VAR_use_model="${USE_MODEL:-false}" TF_VAR_model="${MODEL:-claude-sonnet-5-6}"
 export TF_VAR_daily_limit_usd="${DAILY_LIMIT_USD:-1}" TF_VAR_monthly_limit_usd="${MONTHLY_LIMIT_USD:-10}"
+export TF_VAR_visitor_percent="${VISITOR_PERCENT:-20}"
 
 bootstrap_init() {
   [ -n "${TF_VAR_state_passphrase:-}" ] || stop "Set TF_VAR_state_passphrase in your shell, from your password manager."

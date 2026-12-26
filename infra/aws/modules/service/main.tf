@@ -173,10 +173,12 @@ resource "aws_ecs_task_definition" "this" {
     mountPoints            = [for v in sort(keys(c.mounts)) : { sourceVolume = v, containerPath = c.mounts[v], readOnly = contains(c.read_only, v) }]
     dependsOn              = c.after == null ? [] : [{ containerName = c.after, condition = "HEALTHY" }]
     healthCheck = c.health_path == null ? null : {
-      command     = ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('${c.health_path}', timeout=2)"]
-      interval    = 10
-      timeout     = 5
-      retries     = 3
+      command = ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('${c.health_path}', timeout=10)"]
+      # Two minutes of patience. A crash ends the process and is noticed at once. Under heavy load
+      # answers only take long, and replacing the task then would end every visit and help nobody.
+      interval    = 15
+      timeout     = 12
+      retries     = 8
       startPeriod = 60
     }
     logConfiguration = {

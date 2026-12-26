@@ -19,26 +19,18 @@ def _address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return mapped or address
 
 
-def _from_header(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """An address, or CloudFront's ``address:port``. Its IPv6 form has no brackets, so try the port first there."""
-    host, _, port = value.strip().rpartition(":")
-    if host and port.isdigit():
-        with_port = _address(host)
-        # "2001:db8::1:443" also reads as an address without a port. CloudFront always sends the port.
-        if with_port is not None:
-            return with_port
-    return _address(value)
-
-
-def source_of(peer: str | None, header: str | None, trusted: Sequence[Network]) -> str:
+def source_of(peer: str | None, headers: Sequence[str], trusted: Sequence[Network], hops: int = 1) -> str:
     """The key that limits are counted under.
 
-    The header is believed only when the connection comes from our own proxy. Anyone else could
-    write any address into it, and get a fresh allowance with every request.
+    Every proxy on the way adds the address it saw to the end of the header. What stands before that
+    came from the visitor and can say anything. So count from the end: one step per proxy of ours.
+    And believe the header only when the connection comes from one of them.
     """
     address = _address(peer or "")
-    if address is not None and header and any(address in network for network in trusted):
-        address = _from_header(header) or address
+    if address is not None and any(address in network for network in trusted):
+        entries = [entry for header in headers for entry in header.split(",")]
+        if len(entries) >= hops:
+            address = _address(entries[-hops]) or address
     if address is None:
         return "unknown"
     if address.version == 6:

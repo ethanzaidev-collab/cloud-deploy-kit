@@ -10,6 +10,7 @@ Steps for the person who owns the cloud account. Everything that creates, change
 - [Switching the demo off](#switching-the-demo-off)
 - [A cost alarm](#a-cost-alarm)
 - [The ledger does not answer](#the-ledger-does-not-answer)
+- [The model does not answer](#the-model-does-not-answer)
 - [The site is down](#the-site-is-down)
 - [Answers are slow](#answers-are-slow)
 - [Following one question](#following-one-question)
@@ -69,7 +70,7 @@ The services themselves cannot touch this switch. Only your credentials can.
 *More than 80% used* or *used up*: no urgency. The limit is hard, and visitors get offline answers.
 
 1. `sh scripts/cloud.sh status` shows what is booked.
-2. Many questions from few sources? In the log group `/cloud-deploy-kit/web`, count `event = "question"` per `session`, and look for `visitor_slowed`. If it is abuse, switch the demo off or lower `EDGE_MESSAGES_PER_SECOND`.
+2. Many questions from few sources? In the log group `/cloud-deploy-kit/web`, count `event = "question"` per `session`, and look for `visitor_slowed`. One visitor can use at most a fifth of the day (`VISITOR_PERCENT` in `deploy/cloud.env`). If it is abuse, switch the demo off or lower `EDGE_MESSAGES_PER_SECOND`.
 3. Ordinary interest? Leave it, or raise `DAILY_LIMIT_USD` in `deploy/cloud.env` and run the step `site`.
 
 *A call cost more than was reserved* (`over_reservation`): the price table is wrong. Switch the demo off, compare `services/gate/pricing.py` with the provider's price page, correct it, release, switch on.
@@ -80,12 +81,22 @@ The services themselves cannot touch this switch. Only your credentials can.
 
 The gate makes no paid call while this lasts, and visitors get offline answers. Look at the AWS Health page for DynamoDB. If only the gate has the problem, its log line says which error; `AccessDenied` means that its role was changed, and the step `site` puts it right.
 
+## The model does not answer
+
+The alarm *model-not-answering* means that the provider refused at least three calls in five minutes or could not be reached. The gate's log lines say which: `upstream_refused` has the status.
+
+1. **401 or 403**: the key is wrong, expired or withdrawn. See [Changing the model key](#changing-the-model-key).
+2. **429 or 529**: too many calls, or the provider is overloaded. Wait. The calls were not billed and the gate has given their money back.
+3. **Unreachable, or 500 and above**: look at the provider's status page.
+
+If it will take long, set `USE_MODEL=false` in `deploy/cloud.env` and run the step `site`: visitors then get the offline answers and a line that says so, instead of an error.
+
 ## The site is down
 
-1. `sh scripts/cloud.sh status`. A task that died is replaced without your help. *Time not measured.* With one task there is a gap while that happens.
+1. `sh scripts/cloud.sh status`. A task that died is replaced without your help. *Time not measured on AWS; on one machine a crashed application was ready again in about a second.* A task that is only slow gets two minutes before it is replaced. With one task there is a gap while that happens.
 2. The task keeps dying: in the ECS console, open the service, tab *Events*, then a stopped task: it states the reason. The last lines are in `/cloud-deploy-kit/web`.
 3. It began with a release: see [Going back](#going-back).
-4. Out of disk: the application refuses to answer when it cannot write its audit log. Restarting the task gives it an empty disk; the archive has the old log.
+4. Out of disk: the application withholds answers when it cannot write its audit log. Restarting the task gives it an empty disk; the archive has the old log. The entry that did not fit is left behind half written, so checking that log reports a broken line at that place, and what follows it has to be read by hand.
 
 ## Answers are slow
 

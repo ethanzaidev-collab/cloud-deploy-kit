@@ -6,12 +6,16 @@ import asyncio
 import contextlib
 import ipaddress
 import json
+import random
+import re
 import socket
 
 import httpx
 import pytest
 import uvicorn
 import websockets
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from starlette.applications import Starlette
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route, WebSocketRoute
@@ -24,22 +28,36 @@ ORIGIN = "https://demo.example"
 PROXY = (ipaddress.ip_network("127.0.0.0/8"),)
 
 
+def rerun(text: bytes = b"") -> bytes:
+    """What a browser sends for a click: Streamlit's message number 11 with something inside."""
+    return b"\x5a" + bytes([len(text)]) + text
+
+
 def test_an_address_header_counts_only_when_our_own_proxy_sent_it():
     trusted = (ipaddress.ip_network("10.0.0.0/8"),)
-    assert source_of("10.0.0.5", "203.0.113.7", trusted) == "203.0.113.7"
-    assert source_of("203.0.113.9", "198.51.100.1", trusted) == "203.0.113.9"
-    assert source_of("10.0.0.5", None, trusted) == "10.0.0.5"
-    assert source_of("10.0.0.5", "not an address", trusted) == "10.0.0.5"
-    assert source_of("10.0.0.5", "203.0.113.7, 198.51.100.1", trusted) == "10.0.0.5"
-    assert source_of(None, "203.0.113.7", trusted) == "unknown"
+    assert source_of("10.0.0.5", ["203.0.113.7"], trusted) == "203.0.113.7"
+    assert source_of("203.0.113.9", ["198.51.100.1"], trusted) == "203.0.113.9"
+    assert source_of("10.0.0.5", [], trusted) == "10.0.0.5"
+    assert source_of("10.0.0.5", ["not an address"], trusted) == "10.0.0.5"
+    assert source_of(None, ["203.0.113.7"], trusted) == "unknown"
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.lists(st.text(alphabet="0123456789abcdef.:, []x\t", max_size=40), max_size=4))
+def test_nothing_a_visitor_writes_into_the_header_changes_who_he_is(written):
+    """CloudFront adds the visitor to the end, the balancer adds CloudFront. All that stands before is the visitor's."""
+    trusted = (ipaddress.ip_network("10.0.0.0/8"),)
+    last = ", ".join([*written[-1:], "203.0.113.7", "192.0.2.1"])
+    assert source_of("10.0.0.5", [*written[:-1], last], trusted, 2) == "203.0.113.7"
+    assert source_of("10.0.0.5", [*written, "203.0.113.7,192.0.2.1"], trusted, 2) == "203.0.113.7"
 
 
 def test_address_forms():
     trusted = (ipaddress.ip_network("10.0.0.0/8"),)
-    assert source_of("10.0.0.5", "203.0.113.7:46532", trusted) == "203.0.113.7"
-    assert source_of("10.0.0.5", "2001:db8:1:2:3:4:5:6:46532", trusted) == "2001:db8:1:2::/64"
-    assert source_of("2001:db8:1:2::9", None, ()) == source_of("2001:db8:1:2:ffff::1", None, ())
-    assert source_of("::ffff:203.0.113.7", None, ()) == "203.0.113.7"
+    assert source_of("10.0.0.5", ["2001:db8:1:2:3:4:5:6, 192.0.2.1"], trusted, 2) == "2001:db8:1:2::/64"
+    assert source_of("10.0.0.5", ["203.0.113.7"], trusted, 2) == "10.0.0.5"  # a proxy is missing: do not guess
+    assert source_of("2001:db8:1:2::9", [], ()) == source_of("2001:db8:1:2:ffff::1", [], ())
+    assert source_of("::ffff:203.0.113.7", [], ()) == "203.0.113.7"
 
 
 def test_a_bucket_allows_a_burst_then_the_steady_rate():
@@ -90,13 +108,17 @@ class FakeStreamlit:
         self.received: list[bytes] = []
         self.headers: dict[str, str] = {}
         self.paths: list[str] = []
+        self.page_headers: dict[str, str] = {}
         self.mode = "live"
+        self.page_delay, self.page_status = 0.0, 200
 
     def app(self) -> Starlette:
         async def page(request):
             self.paths.append(request.url.path)
             if request.url.path == "/":
-                return HTMLResponse("<html><head><title>x</title></head><body><div id=root></div></body></html>")
+                self.page_headers = dict(request.headers)
+                await asyncio.sleep(self.page_delay)
+                return HTMLResponse("<html><head><title>x</title></head><body><div id=root></div></body></html>", self.page_status)
             if request.url.path == "/_stcore/health":
                 reply = PlainTextResponse("ok")
                 reply.set_cookie("_streamlit_xsrf", "t")
@@ -139,8 +161,8 @@ async def serve(app, **options):
 async def stack(**limits):
     inner = FakeStreamlit()
     async with serve(inner.app()) as inner_port:
-        settings = Config(ORIGIN, "127.0.0.1", inner_port, f"http://127.0.0.1:{inner_port}", client_header="x-client-address", trusted_proxies=PROXY, **limits)
-        async with serve(create_app(settings), **server_options(settings)) as port:
+        setup = Config(ORIGIN, "127.0.0.1", inner_port, f"http://127.0.0.1:{inner_port}", client_header="x-client-address", trusted_proxies=PROXY, **limits)
+        async with serve(create_app(setup), **server_options(setup)) as port:
             yield inner, port
 
 
@@ -153,13 +175,13 @@ def test_a_browser_session_passes_through_unchanged():
     async def run():
         async with stack() as (inner, port):
             async with visit(port, subprotocols=["streamlit", "token"], headers={"cookie": "_streamlit_xsrf=t"}) as ws:
-                await ws.send(b"\x01\x02")
-                assert await ws.recv() == b"echo:\x01\x02"
+                await ws.send(rerun(b"\x01\x02"))
+                assert await ws.recv() == b"echo:" + rerun(b"\x01\x02")
                 assert ws.subprotocol == "streamlit"
             assert inner.headers["host"] == "demo.example" and inner.headers["origin"] == ORIGIN
             assert inner.headers["cookie"] == "_streamlit_xsrf=t"
             assert "x-client-address" not in inner.headers
-            assert len(inner.headers["x-session"]) == 32
+            assert len(inner.headers["x-session"]) == 32 and len(inner.headers["x-visitor"]) == 10
 
     asyncio.run(run())
 
@@ -180,17 +202,17 @@ def test_a_flood_is_slowed_and_the_others_do_not_notice():
     async def run():
         async with stack(message_burst=5, messages_per_second=2.0) as (inner, port), visit(port, "203.0.113.66") as noisy, visit(port, "203.0.113.67") as quiet:
             for _ in range(100):
-                await noisy.send(b"flood")
+                await noisy.send(rerun(b"flood"))
             loop = asyncio.get_running_loop()
             waits = []
             for _ in range(4):
                 began = loop.time()
-                await quiet.send(b"hello")
-                assert await asyncio.wait_for(quiet.recv(), 2) == b"echo:hello"
+                await quiet.send(rerun(b"hello"))
+                assert await asyncio.wait_for(quiet.recv(), 2) == b"echo:" + rerun(b"hello")
                 waits.append(loop.time() - began)
                 await asyncio.sleep(0.2)
             assert max(waits) < 0.5
-            assert 5 <= inner.received.count(b"flood") <= 9
+            assert 5 <= inner.received.count(rerun(b"flood")) <= 9
 
     asyncio.run(run())
 
@@ -200,10 +222,10 @@ def test_a_second_connection_or_a_made_up_address_gives_no_new_allowance():
         async with stack(message_burst=3, messages_per_second=0.5) as (inner, port):
             async with visit(port, "203.0.113.5") as one, visit(port, "203.0.113.5", headers={"x-forwarded-for": "198.51.100.9"}) as two:
                 for _ in range(5):
-                    await one.send(b"m")
-                    await two.send(b"m")
+                    await one.send(rerun(b"m"))
+                    await two.send(rerun(b"m"))
                 await asyncio.sleep(0.4)
-                assert inner.received.count(b"m") == 3
+                assert inner.received.count(rerun(b"m")) == 3
 
     asyncio.run(run())
 
@@ -249,7 +271,7 @@ HIDDEN = [
     "/_stcore/metrics", "/_stcore/script-health-check", "/_stcore/agent/interact", "/_stcore/agent/openapi.json", "/_stcore/agent/mcp",
     "/_stcore/upload_file/a/b", "/_stcore/bidi-components/x", "/component/x", "/app/static/x", "/metrics", "/status", "/v1/messages", "/.env",
     "/static/../_stcore/metrics", "/static/%2e%2e/_stcore/metrics", "/static/..%2f_stcore%2fmetrics", "/%5fstcore/metrics", "//_stcore/metrics",
-    "/_stcore/health/../metrics", "/_STCORE/METRICS", "/static//x/../../status", "/media/../status", "/static/x%00", "/static/x%0a",
+    "/_stcore/health/../metrics", "/_STCORE/METRICS", "/static//x/../../status", "/media/../status", "/static/x%00", "/static/x%0a", "/media/.", "/static/./a",
 ]  # fmt: skip
 
 
@@ -276,7 +298,7 @@ def test_pages_headers_and_methods():
             for name in ("content-security-policy", "strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy"):
                 assert name in page.headers
             assert "server" not in page.headers
-            assert (await web.get("/demo/status")).json() == {"mode": "live", "reason": None, "used_today": 0.25}
+            assert (await web.get("/demo/status")).json() == {"mode": "live", "reason": None, "used_today": 0.25, "full": False}
             health = await web.get("/_stcore/health")
             assert "Secure" in health.headers["set-cookie"]
             assert (await web.get("/readyz")).status_code == 200
@@ -292,7 +314,9 @@ def test_http_requests_have_a_limit_per_source():
             codes = [(await web.get("/", headers={"x-client-address": "203.0.113.1"})).status_code for _ in range(7)]
             assert codes == [200] * 5 + [429] * 2
             assert (await web.get("/", headers={"x-client-address": "203.0.113.2"})).status_code == 200
-            assert (await web.get("/healthz", headers={"x-client-address": "203.0.113.1"})).status_code == 200
+            # The balancer asks without a visitor's address and is never refused. A visitor who asks is counted.
+            assert {(await web.get("/readyz")).status_code for _ in range(10)} == {200}
+            assert (await web.get("/readyz", headers={"x-client-address": "203.0.113.1"})).status_code == 429
 
     asyncio.run(run())
 
@@ -313,8 +337,8 @@ def test_an_office_behind_one_address_can_open_the_page_together():
 
 def test_when_the_application_is_down_the_visitor_gets_a_sentence_and_the_balancer_a_no():
     async def run():
-        settings = Config(ORIGIN, "127.0.0.1", 9, "http://127.0.0.1:9")
-        async with serve(create_app(settings), **server_options(settings)) as port, httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web:
+        setup = Config(ORIGIN, "127.0.0.1", 9, "http://127.0.0.1:9")
+        async with serve(create_app(setup), **server_options(setup)) as port, httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web:
             reply = await web.get("/")
             assert reply.status_code == 503 and "reload" in reply.text
             assert (await web.get("/readyz")).status_code == 503
@@ -329,7 +353,7 @@ def test_the_log_has_no_addresses(capsys):
         async with stack() as (_, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web:
             await web.get("/", headers={"x-client-address": "203.0.113.77"})
             async with visit(port, "203.0.113.77") as ws:
-                await ws.send(b"private words")
+                await ws.send(rerun(b"private words"))
                 await ws.recv()
 
     asyncio.run(run())
@@ -345,21 +369,148 @@ def test_the_switch_closes_the_page_and_open_visits(monkeypatch):
 
     async def run():
         async with stack() as (inner, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web, visit(port) as ws:
-            await ws.send(b"before")
-            assert await ws.recv() == b"echo:before"
+            await ws.send(rerun(b"before"))
+            assert await ws.recv() == b"echo:" + rerun(b"before")
             inner.mode = "paused"
-            now[0] += 10  # the edge asks the gate every few seconds, not for every message
+            now[0] += 11  # the edge asks the gate every few seconds, not for every message
             page = await web.get("/")
             assert page.status_code == 503 and "switched off" in page.text and "content-security-policy" in page.headers
-            await ws.send(b"after")
+            await ws.send(rerun(b"after"))
             await asyncio.wait_for(ws.wait_closed(), 3)
-            assert inner.received == [b"before"]
+            assert inner.received == [rerun(b"before")]
             with pytest.raises(websockets.exceptions.InvalidStatus):
                 async with visit(port):
                     pass
             assert (await web.get("/healthz")).status_code == 200
             inner.mode = "live"
-            now[0] += 10
+            now[0] += 11
             assert (await web.get("/")).status_code == 200
+
+    asyncio.run(run())
+
+
+def test_a_slow_gate_does_not_hold_up_the_visitors():
+    """Every message asks for the state of the budget. A gate that hangs must cost them nothing but the first look."""
+
+    async def run():
+        inner = FakeStreamlit()
+
+        async def hang(reader, writer):
+            await reader.read(65_536)
+            await asyncio.sleep(30)
+
+        silent = await asyncio.start_server(hang, "127.0.0.1", 0)
+        gate = f"http://127.0.0.1:{silent.sockets[0].getsockname()[1]}"
+        async with serve(inner.app()) as inner_port:
+            setup = Config(ORIGIN, "127.0.0.1", inner_port, gate, client_header="x-client-address", trusted_proxies=PROXY, message_burst=50)
+            async with serve(create_app(setup), **server_options(setup)) as port, visit(port) as ws:
+                loop, waits = asyncio.get_running_loop(), []
+                for _ in range(20):
+                    began = loop.time()
+                    await ws.send(rerun(b"q"))
+                    await asyncio.wait_for(ws.recv(), 5)
+                    waits.append(loop.time() - began)
+                    await asyncio.sleep(0.2)
+                assert max(waits) < 0.5, waits
+        silent.close()
+
+    asyncio.run(run())
+
+
+def test_a_flood_of_page_requests_does_not_reach_the_application():
+    async def run():
+        async with stack() as (inner, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web:
+            replies = await asyncio.gather(*(web.get("/", headers={"x-client-address": f"203.0.113.{n}"}) for n in range(200)))
+            assert {reply.status_code for reply in replies} == {200} and len({reply.text for reply in replies}) == 1
+            assert inner.paths == ["/"]
+
+    asyncio.run(run())
+
+
+def test_nobody_can_shape_the_page_that_others_get():
+    async def run():
+        async with stack() as (inner, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web:
+            crafted = {"if-none-match": '"x"', "range": "bytes=0-3", "accept": "x/y", "cookie": "a=b", "accept-language": "xx", "x-client-address": "203.0.113.1"}
+            first = await web.get("/?x=1", headers=crafted)
+            assert first.status_code == 200 and "root" in first.text
+            assert not {"if-none-match", "range", "cookie", "accept-language"} & set(inner.page_headers)
+            assert inner.page_headers["accept"] == "text/html"
+
+    asyncio.run(run())
+
+
+def test_a_full_demo_says_so():
+    async def run():
+        async with stack(ws_total=1) as (_, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as web:
+            async with visit(port):
+                assert (await web.get("/demo/status")).json()["full"] is True
+                with pytest.raises(websockets.exceptions.InvalidStatus):
+                    async with visit(port, "203.0.113.2"):
+                        pass
+            await asyncio.sleep(0.1)
+            assert (await web.get("/demo/status")).json()["full"] is False
+
+    asyncio.run(run())
+
+
+def test_a_page_left_open_does_not_use_up_the_allowance_for_questions():
+    async def run():
+        async with stack(message_burst=2, messages_per_second=0.01) as (inner, port), visit(port) as ws:
+            for _ in range(50):
+                await ws.send(b"\x88\x01\x01")  # Streamlit's heartbeat
+            await ws.send(rerun(b"q"))
+            for _ in range(51):
+                last = await asyncio.wait_for(ws.recv(), 2)
+            assert last == b"echo:" + rerun(b"q")
+
+    asyncio.run(run())
+
+
+PIECES = """/ // . .. %2e%2e %2E ..; %2f %5c \\ _stcore %5fstcore _STCORE metrics agent health host-config upload_file stream static media component
+app status v1 messages readyz demo strip.js index.html a.js %00 %0d%0a %c0%ae ? x=1 ; ~""".split()  # noqa: SIM905 - easier to read than a list
+SAFE = {"/", "/favicon.png", "/manifest.json", "/_stcore/health", "/_stcore/host-config"}
+
+
+def test_no_combination_of_path_pieces_reaches_an_internal_page():
+    """What arrives at the application is always on the short list, however the path was put together."""
+    chance = random.Random(8290)
+    starts = ["", "/static", "/media", "/_stcore", "/_stcore/health", "/demo"]
+    paths = [chance.choice(starts) + "/" + "".join(piece + chance.choice(["/", ""]) for piece in chance.choices(PIECES, k=chance.randint(1, 6))) for _ in range(3_000)]
+
+    async def run():
+        async with stack(http_burst=10_000, static_burst=10_000) as (inner, port):
+
+            async def some(part: list[str]) -> None:
+                for path in part:
+                    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                    writer.write(f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+                    assert (await asyncio.wait_for(reader.read(), 5)).startswith(b"HTTP/1.1 ")
+                    writer.close()
+
+            await asyncio.gather(*(some(paths[n::30]) for n in range(30)))
+            assert len(set(inner.paths)) > 5, set(inner.paths)  # some were fine, so this test does reach the other side
+            wrong = [p for p in inner.paths if p not in SAFE and not re.fullmatch(r"/(static|media)/[\w./-]+", p) or ".." in p]
+            assert wrong == []
+
+    asyncio.run(run())
+
+
+def test_a_busy_application_does_not_hold_up_the_page_but_a_dead_one_is_noticed(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr("edge.app.time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+
+    async def run():
+        async with stack() as (inner, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as web:
+            assert (await web.get("/")).status_code == 200
+            inner.page_delay = 1.0
+            now[0] += 10
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            assert (await web.get("/")).status_code == 200
+            assert loop.time() - began < 0.5
+            await asyncio.sleep(1.2)
+            inner.page_delay, inner.page_status = 0.0, 500
+            now[0] += 31
+            assert (await web.get("/")).status_code == 503
 
     asyncio.run(run())

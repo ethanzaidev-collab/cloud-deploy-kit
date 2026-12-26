@@ -28,7 +28,7 @@ def install(on_question: Any = lambda outcome, seconds: None) -> None:
     @functools.wraps(ask)
     def traced_ask(*args: Any, **kwargs: Any) -> Any:
         started = time.monotonic()
-        with span("question", "app", session=_session()) as this:
+        with span("question", "app", session=_from_edge("X-Session")) as this:
             answer = ask(*args, **kwargs)
             if answer.clarification:
                 outcome = "asked"
@@ -42,7 +42,7 @@ def install(on_question: Any = lambda outcome, seconds: None) -> None:
             level = "error" if outcome == "failed" else "info"
             # The error's type only: its text can repeat what the visitor typed.
             problem = (answer.error or "").split(":")[0][:60] or None
-            log("question", service="app", level=level, session=_session(), outcome=outcome, attempts=answer.attempts, ms=round(1000 * seconds), problem=problem)
+            log("question", service="app", level=level, session=_from_edge("X-Session"), outcome=outcome, attempts=answer.attempts, ms=round(1000 * seconds), problem=problem)
         on_question(outcome, seconds)
         return answer
 
@@ -55,7 +55,8 @@ def install(on_question: Any = lambda outcome, seconds: None) -> None:
         def create_with_trace(**request: Any) -> Any:
             around = current()
             if around is not None:
-                request["extra_headers"] = {**(request.get("extra_headers") or {}), "traceparent": around.header}
+                names = {"traceparent": around.header, "X-Visitor": _from_edge("X-Visitor") or "unknown"}
+                request["extra_headers"] = {**(request.get("extra_headers") or {}), **names}
             return create(**request)
 
         messages.create = create_with_trace
@@ -63,12 +64,12 @@ def install(on_question: Any = lambda outcome, seconds: None) -> None:
     agent.ask, llm.AnthropicLLM.__init__ = traced_ask, traced_client
 
 
-def _session() -> str | None:
-    """The visit this question belongs to, as named by the edge."""
+def _from_edge(header: str) -> str | None:
+    """What the edge said about this visit: X-Session names it, X-Visitor stands for its source."""
     try:
         import streamlit
 
-        return streamlit.context.headers.get("X-Session")
+        return streamlit.context.headers.get(header)
     except Exception:  # no session, such as in a test
         return None
 

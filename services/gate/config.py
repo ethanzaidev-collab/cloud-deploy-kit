@@ -23,6 +23,7 @@ class Config:
     models: frozenset[str]
     api_key: str = field(default="", repr=False)
     force_offline: bool = False
+    visitor_percent: int = 100  # of the daily limit
     upstream: str = "https://api.anthropic.com"
     max_body: int = 65_536
     max_output_tokens: int = 2_048
@@ -38,12 +39,18 @@ class Config:
             raise ValueError(f"GATE_MODELS must name models with a known price; unknown: {sorted(unknown)}")
         if not 1 <= self.max_body <= MAX_BODY_CEILING:
             raise ValueError(f"GATE_MAX_BODY_BYTES must be between 1 and {MAX_BODY_CEILING}")
+        if not 1 <= self.visitor_percent <= 100:
+            raise ValueError("GATE_VISITOR_PERCENT must be between 1 and 100")
         if self.max_output_tokens < 1:
             raise ValueError("GATE_MAX_OUTPUT_TOKENS must be at least 1")
         if self.ledger not in ("dynamodb", "memory"):
             raise ValueError("GATE_LEDGER must be dynamodb or memory")
         if self.ledger == "dynamodb" and not self.region:
             raise ValueError("AWS_REGION is not set, so the ledger cannot be found")
+
+    @property
+    def visitor_limit(self) -> int:
+        return self.daily_limit * self.visitor_percent // 100
 
     @property
     def offline(self) -> bool:
@@ -64,6 +71,7 @@ def from_env(env: Mapping[str, str] | None = None) -> Config:
         models=frozenset(m.strip() for m in env.get("GATE_MODELS", "claude-sonnet-5-6").split(",") if m.strip()),
         api_key=env.get("ANTHROPIC_API_KEY", "").strip(),
         force_offline=mode == "offline",
+        visitor_percent=int(env.get("GATE_VISITOR_PERCENT", "20")),
         upstream=env.get("GATE_UPSTREAM_URL", "https://api.anthropic.com").rstrip("/"),
         max_body=int(env.get("GATE_MAX_BODY_BYTES", "65536")),
         max_output_tokens=int(env.get("GATE_MAX_OUTPUT_TOKENS", "2048")),

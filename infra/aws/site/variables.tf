@@ -53,6 +53,12 @@ variable "monthly_limit_usd" {
   default     = 10
 }
 
+variable "visitor_percent" {
+  description = "How much of the daily limit one visitor may use."
+  type        = number
+  default     = 20
+}
+
 variable "cloud_budget_usd" {
   description = "AWS warns when the month's bill comes near this. It is a warning, not a limit."
   type        = number

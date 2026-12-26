@@ -17,6 +17,7 @@ services:
     <<: *hardened
     image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     container_name: cloud-deploy-kit-proxy
+    init: true  # reaps what the health check leaves behind; without it the container ran out of processes in ten minutes
     cap_add: [NET_BIND_SERVICE]  # the binary in this image carries the capability and will not start without it
     volumes:
       - ./deploy/local/Caddyfile:/etc/caddy/Caddyfile:ro
@@ -45,6 +46,8 @@ services:
       EDGE_PUBLIC_ORIGIN: https://localhost:8290
       EDGE_CLIENT_HEADER: X-Client-Address
       EDGE_TRUSTED_PROXIES: 172.29.82.0/28
+      EDGE_WS_TOTAL: ${EDGE_WS_TOTAL:-40}
+      # Twice what the cloud allows, because the application has two whole processors here.
       EDGE_MESSAGE_BURST: ${EDGE_MESSAGE_BURST:-30}
       EDGE_MESSAGES_PER_SECOND: ${EDGE_MESSAGES_PER_SECOND:-0.5}
     networks: [front, inside]
@@ -96,6 +99,7 @@ services:
       GATE_MODE: ${GATE_MODE:-auto}
       GATE_DAILY_LIMIT_USD: ${GATE_DAILY_LIMIT_USD:-1}
       GATE_MONTHLY_LIMIT_USD: ${GATE_MONTHLY_LIMIT_USD:-10}
+      GATE_VISITOR_PERCENT: ${GATE_VISITOR_PERCENT:-20}
       GATE_LEDGER_ENDPOINT: http://ledger:8000
       GATE_LEDGER_TABLE: cloud-deploy-kit-ledger
       # A name of its own, so that a key exported in your shell for other work is never picked up here.
@@ -103,7 +107,7 @@ services:
       AWS_REGION: eu-central-1
       AWS_ACCESS_KEY_ID: local
       AWS_SECRET_ACCESS_KEY: local
-    networks: [inside, provider]
+    networks: [inside, books, provider]
     depends_on:
       ledger-table: {condition: service_completed_successfully}
 
@@ -114,7 +118,7 @@ services:
     mem_limit: 512m
     command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb", "-disableTelemetry"]
     tmpfs: ["/tmp:mode=1777,exec"]  # it unpacks and loads its database library from here
-    networks: [inside]
+    networks: [books]
 
   ledger-table:
     <<: *hardened
@@ -129,7 +133,7 @@ services:
       AWS_REGION: eu-central-1
       AWS_ACCESS_KEY_ID: local
       AWS_SECRET_ACCESS_KEY: local
-    networks: [inside]
+    networks: [books]
     depends_on: [ledger]
 
 networks:
@@ -139,6 +143,7 @@ networks:
     internal: true
     ipam: {config: [{subnet: 172.29.82.0/28}]}
   inside: {name: cloud-deploy-kit-inside, internal: true}  # no way out: the application cannot reach the internet
+  books: {name: cloud-deploy-kit-books, internal: true}  # the ledger, which only the gate can reach
   provider: {name: cloud-deploy-kit-provider}  # only the gate can
 
 volumes:

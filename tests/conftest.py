@@ -27,9 +27,9 @@ def make_ledger(request):
         return MemoryLedger
     client = request.getfixturevalue("dynamo")
 
-    def make(daily: int, monthly: int) -> DynamoLedger:
+    def make(daily: int, monthly: int, each: int | None = None) -> DynamoLedger:
         table = f"test-{uuid.uuid4().hex}"
         create_table(client, table)
-        return DynamoLedger(client, table, daily, monthly)
+        return DynamoLedger(client, table, daily, monthly, each)
 
     return make
