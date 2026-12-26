@@ -1,4 +1,4 @@
-.PHONY: setup app lint test mutants build up up-full up-fake smoke smoke-fake load drills tools scan secrets infra cost logs down clean
+.PHONY: setup app lint test mutants build up up-full up-fake smoke smoke-fake load flood drills alerts tools scan secrets infra cost logs down clean
 COMPOSE = docker compose --env-file deploy/pins.env $(if $(wildcard .env),--env-file .env)
 FULL = $(COMPOSE) -f compose.yml -f compose.monitoring.yml
 FAKE = $(FULL) -f compose.fake-provider.yml
@@ -15,7 +15,7 @@ app:
 
 lint:
 	.venv/bin/ruff check .
-	.venv/bin/ruff format --check services tests scripts images
+	.venv/bin/ruff format --check services tests scripts images tools
 	$(COMPOSE) config -q
 
 test: RUN = -m pytest -q $(ARGS)
@@ -49,6 +49,13 @@ load: build  ## Visitors and a flood, against the stack at the size it has on AW
 	GATE_DAILY_LIMIT_USD=1000 GATE_VISITOR_PERCENT=100 GATE_MONTHLY_LIMIT_USD=10000 $(FAKE) -f compose.cloud-size.yml up -d --wait
 	$(PY) scripts/record_visit.py
 	$(PY) scripts/load_test.py $(ARGS)
+
+flood:  ## Ten visitors and one source that floods the site, for twenty seconds, against the stack that is running
+	@test -f build/load/visit.json || $(PY) scripts/record_visit.py
+	$(PY) scripts/load_test.py --visitors --flood 10 --seconds 20 --now
+
+alerts:  ## What the stand-in for a mailbox has received (up-full or up-fake)
+	@docker exec cloud-deploy-kit-alert-sink python -c "import json, urllib.request as u; [print(a['at'], a['status'].ljust(8), a['name'], '-', a['summary']) for a in json.load(u.urlopen('http://127.0.0.1:8080/alerts'))]"
 
 drills: build  ## Break the stack in eleven ways and time each recovery; about six minutes
 	$(PY) scripts/drills.py $(ARGS)

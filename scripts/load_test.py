@@ -88,34 +88,36 @@ def run(visitors: int, seconds: int, flood: bool) -> dict[str, object]:
 
 def main() -> None:
     options = argparse.ArgumentParser()
-    options.add_argument("--visitors", type=int, nargs="+", default=[2, 5, 10, 20, 60])
+    options.add_argument("--visitors", type=int, nargs="*", default=[2, 5, 10, 20, 60])
     options.add_argument("--seconds", type=int, default=60)
     options.add_argument("--flood", type=int, default=10, help="ordinary visitors during the flood; 0 leaves it out")
+    options.add_argument("--now", action="store_true", help="for a demonstration: do not wait until nothing else runs on this machine")
     chosen = options.parse_args()
     processor = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())
     limits = json.loads(docker("inspect", *(f"cloud-deploy-kit-{n}" for n in WATCHED)))
     size = {n: {"cpus": c["HostConfig"]["NanoCpus"] / 1e9 or None, "memory_mib": c["HostConfig"]["Memory"] // 2**20} for n, c in zip(WATCHED, limits, strict=True)}
     report = {"at": time.strftime("%Y-%m-%d"), "machine": processor[1] if processor else platform.processor(), "limits": size, "runs": []}
-    print(json.dumps({k: v for k, v in report.items() if k != "runs"}))
-    print("| visitors | page, median / 95% | ready | answer | answered | failed | turned away | app CPU, memory |\n|---|---|---|---|---|---|---|---|")
+    print(f"{report['machine']}; processors for each: " + ", ".join(f"{n} {v['cpus'] or 'not limited'}" for n, v in size.items()))
+    print("median / 95%         page (ms)     ready (s)    answer (s)   answered  failed  turned away", flush=True)
     for visitors, flood in [*((n, False) for n in chosen.visitors), *([(chosen.flood, True)] if chosen.flood else [])]:
         for _ in range(20):
             # Other work on the same machine makes the application wait, and would be measured with it.
-            while busy_processors(5) > QUIET:
+            while not chosen.now and busy_processors(5) > QUIET:
                 time.sleep(20)
             one = run(visitors, chosen.seconds, flood)
-            if one["busiest_moment"] <= DISTURBED:  # type: ignore[operator]
+            if chosen.now or one["busiest_moment"] <= DISTURBED:  # type: ignore[operator]
                 break
             print(f"(disturbed: {one['busiest_moment']} of {os.cpu_count()} processors were busy; again)", flush=True)
         else:
             raise SystemExit("this machine is too busy to measure anything")
         report["runs"].append(one)  # type: ignore[attr-defined]
-        times = " | ".join(f"{t['median']} / {t['p95']} ms" if (t := one[name]) else "-" for name in ("page_ms", "ready_ms", "answer_ms"))  # type: ignore[index]
-        label = f"{visitors} + flood" if flood else str(visitors)
-        print(f"| {label} | {times} | {one['answered']} | {one['failed']} | {one['turned_away']} | {one['cpu_percent']['app']}%, {one['memory_mib']['app']} MiB |", flush=True)  # type: ignore[index]
+        cells = [f"{one['page_ms']['median']} / {one['page_ms']['p95']}"]  # type: ignore[index]
+        cells += [f"{t['median'] / 1000:.1f} / {t['p95'] / 1000:.1f}" if (t := one[name]) else "-" for name in ("ready_ms", "answer_ms")]  # type: ignore[index]
+        label = f"{visitors} visitors" + (" + flood" if flood else "")
+        print(f"{label:<20} {cells[0]:<13} {cells[1]:<12} {cells[2]:<12} {one['answered']:>8} {one['failed']:>7} {one['turned_away']:>12}", flush=True)
         if flood:
-            print(f"flood: {one['flood_requests']} page requests, {one['flood_refused']} refused; {one['flood_messages']} messages on 6 connections")
-        time.sleep(5)
+            print(f"the flood: {one['flood_requests']:,} page requests, {one['flood_refused']:,} refused; {one['flood_messages']:,} messages on 6 connections")
+            print(f"visitors refused because of it: {one['visitor_refused']}")
     (ROOT / "build/load/results.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
 
 

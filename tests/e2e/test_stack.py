@@ -299,6 +299,18 @@ def test_the_dashboard_shows_the_figures(browser):
 
 
 @only_fake
+def test_a_question_in_the_table_opens_its_whole_chain(browser):
+    context = browser.new_context(viewport={"width": 1500, "height": 1400})
+    view = context.new_page()
+    view.goto("http://localhost:8292/d/service?kiosk")
+    view.locator('a[href*="/d/question"]').first.click()
+    for step in ("question", "model call", "ledger reserve", "model provider"):
+        expect(view.get_by_text(step, exact=True).first).to_be_visible(timeout=20_000)
+    shot(view, "chain")
+    context.close()
+
+
+@only_fake
 def test_the_budget_survives_a_restart_of_the_gate():
     read = "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8080/status').read().decode())"
     before = json.loads(inside("gate", read).stdout)

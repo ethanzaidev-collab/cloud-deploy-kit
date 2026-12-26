@@ -20,3 +20,5 @@ known-first-party = ["common", "edge", "gate", "askdb"]
 "tests/*" = ["S", "SIM117"]
 # Runs once inside a build container, on fixed input.
 "images/minimal_rootfs.py" = ["S"]
+# Runs by hand, for the video.
+"tools/demo/*" = ["S", "ASYNC", "E501", "SIM105"]

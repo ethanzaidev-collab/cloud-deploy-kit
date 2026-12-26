@@ -62,6 +62,7 @@ make mutants       # removes one protection at a time and requires the tests to 
 make up smoke      # the running stack, through a real Chrome
 make tools         # scanners and OpenTofu, each checked against a digest
 make scan secrets  # known vulnerabilities; and secrets in history, files, images and logs
+make flood alerts  # with make up-fake: ten visitors against one flood; then the alerts it raised
 make drills        # break the stack in eleven ways and time each recovery
 make load          # visitors, a crowd and a flood, at the size the site has on AWS
 make infra         # the infrastructure code, as far as that is possible without an account
@@ -84,7 +85,7 @@ Measured on 2026-12-26 on one machine with a stand-in for the model, whose own t
 
 ## In the cloud
 
-`make cost` prints what the site costs per month from AWS's public price list: 62.80 USD in Frankfurt on 2026-12-26, without tax and traffic. [docs/RUNBOOK.md](docs/RUNBOOK.md) has the steps for going live, releasing, going back, a cost alarm, restoring and tearing down. [docs/PRODUCTION.md](docs/PRODUCTION.md) says what I would do differently for a client.
+`make cost` prints what the site costs per month from AWS's public price list: 63.10 USD in Frankfurt on 2026-12-26, without tax and traffic. [docs/RUNBOOK.md](docs/RUNBOOK.md) has the steps for going live, releasing, going back, a cost alarm, restoring and tearing down. [docs/PRODUCTION.md](docs/PRODUCTION.md) says what I would do differently for a client.
 
 **Why not only the cloud's own budget alarm?** AWS updates that figure a few times a day and reports it later still. It tells you about yesterday's bill; it does not stop the next call.
 

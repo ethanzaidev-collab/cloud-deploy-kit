@@ -45,5 +45,5 @@
     else budget.textContent = "";
   }
   refresh();
-  setInterval(() => { if (!document.hidden) refresh(); }, 15000);
+  setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 })();

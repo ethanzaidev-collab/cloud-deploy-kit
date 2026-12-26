@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -58,10 +59,16 @@ def main(tag: str) -> int:
     out = ROOT / "build/images"
     out.mkdir(parents=True, exist_ok=True)
     failed, used = False, set()
-    for name in IMAGES:
+
+    def look_into(name: str) -> tuple[str, str]:
+        image = f"docker:cloud-deploy-kit-{name}:{tag}"
+        return tool("syft", "-q", image, "-o", "spdx-json"), tool("grype", "-q", image, "-o", "json")
+
+    with ThreadPoolExecutor() as pool:
+        reports = pool.map(look_into, IMAGES)
+    for name, (contents, report) in zip(IMAGES, reports, strict=True):
         image = f"cloud-deploy-kit-{name}:{tag}"
-        (out / f"{name}.spdx.json").write_text(tool("syft", "-q", f"docker:{image}", "-o", "spdx-json"), encoding="utf-8")
-        report = tool("grype", "-q", f"docker:{image}", "-o", "json")
+        (out / f"{name}.spdx.json").write_text(contents, encoding="utf-8")
         (out / f"{name}.vulnerabilities.json").write_text(report, encoding="utf-8")
         matches = json.loads(report)["matches"]
         problems, accepted_here = judge(matches, accepted, datetime.now(UTC).date())

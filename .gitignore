@@ -30,3 +30,4 @@ deploy/cloud.env
 infra/aws/bootstrap/backend.tf
 infra/aws/site/.first-image
 .plan
+tools/demo/takes/

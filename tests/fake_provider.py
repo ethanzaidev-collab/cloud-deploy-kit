@@ -40,7 +40,7 @@ async def messages(request: Request) -> JSONResponse:
             "content": [{"type": "text", "text": text}],
             "stop_reason": "end_turn",
             "stop_sequence": None,
-            "usage": USAGE,
+            "usage": USAGE if data["max_tokens"] > 64 else {"input_tokens": 1_000, "output_tokens": 100},
         }
     )
 

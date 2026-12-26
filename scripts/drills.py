@@ -345,6 +345,13 @@ def _(browser: Browser, site: Watch) -> dict[str, object]:
     return {"actual": question(browser)[0], "service_back_s": took}
 
 
+def say(result: dict[str, object]) -> None:
+    """What was seen and how long it took."""
+    away, back = result.get("not_ready_s"), result.get("service_back_s")
+    figures = [f"site not ready for {away} s" if away else "" if away is None else "site ready all the time", f"repaired in {back} s" if back is not None else ""]
+    print(f"  seen:     {result['actual']}\n  measured: {', '.join(f for f in figures if f)}\n", flush=True)
+
+
 def main() -> None:
     wanted = sys.argv[1:]
     results = []
@@ -355,13 +362,14 @@ def main() -> None:
             if wanted and not any(word in name for word in wanted):
                 continue
             until(lambda: page_ok() and mode() == "live")
+            print(f"{name}\n  expected: {expected}", flush=True)
             site = Watch()
             try:
                 result = function(browser, site)
             finally:
                 site.stop()
             results.append({"drill": name, "expected": expected, **result})
-            print(json.dumps(results[-1]), flush=True)
+            say(results[-1])
         browser.close()
     (ROOT / "build").mkdir(exist_ok=True)
     if not wanted:

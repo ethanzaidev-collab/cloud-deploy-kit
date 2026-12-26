@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -13,7 +15,9 @@ received: list[dict] = []
 async def alerts(request: Request) -> JSONResponse:
     if request.method == "POST":
         for alert in (await request.json()).get("alerts", []):
-            received.append({"name": alert["labels"]["alertname"], "status": alert["status"], "summary": alert["annotations"].get("summary")})
+            received.append(
+                {"at": datetime.now(UTC).strftime("%H:%M:%S"), "name": alert["labels"]["alertname"], "status": alert["status"], "summary": alert["annotations"].get("summary")}
+            )
             print(received[-1], flush=True)
     return JSONResponse(received)
 

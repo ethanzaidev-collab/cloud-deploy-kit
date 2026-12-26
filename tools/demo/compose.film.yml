@@ -1,0 +1,7 @@
+# Only for recording the video: the gate's calls go to plan_bridge.py on this machine.
+services:
+  gate:
+    environment:
+      ANTHROPIC_API_KEY: ${FILM_KEY:?}
+      GATE_UPSTREAM_URL: http://host.docker.internal:8293
+    extra_hosts: ["host.docker.internal:host-gateway"]

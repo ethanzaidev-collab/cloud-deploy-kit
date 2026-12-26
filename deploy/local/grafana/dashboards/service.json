@@ -89,7 +89,7 @@
   },
   {
    "id": 2,
-   "title": "Questions in the last hour",
+   "title": "Questions, 1 h",
    "description": "",
    "type": "stat",
    "gridPos": {
@@ -147,7 +147,7 @@
   },
   {
    "id": 3,
-   "title": "Pages that failed, 5 min",
+   "title": "Failed pages",
    "description": "",
    "type": "stat",
    "gridPos": {
@@ -210,7 +210,7 @@
   },
   {
    "id": 4,
-   "title": "Visitors connected",
+   "title": "Connected",
    "description": "",
    "type": "stat",
    "gridPos": {
@@ -755,7 +755,7 @@
   {
    "id": 9,
    "title": "Slowest recent questions",
-   "description": "Open one to follow it from the question to the model provider.",
+   "description": "Click a time to follow that question from the browser's click to the model provider. For any other one, paste the trace from its log line there.",
    "type": "table",
    "gridPos": {
     "x": 0,
@@ -786,7 +786,7 @@
      {
       "matcher": {
        "id": "byRegexp",
-       "options": "/Service|Name|traceService|traceName|nested/"
+       "options": "/Service|Name|Trace ID|traceService|traceName|nested/"
       },
       "properties": [
        {
@@ -798,12 +798,34 @@
      {
       "matcher": {
        "id": "byName",
-       "options": "Trace ID"
+       "options": "Start time"
       },
       "properties": [
        {
-        "id": "custom.width",
-        "value": 340
+        "id": "displayName",
+        "value": "Asked at"
+       },
+       {
+        "id": "links",
+        "value": [
+         {
+          "title": "Follow this question",
+          "url": "/d/question?var-trace=${__data.fields.traceID}",
+          "targetBlank": false
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Duration"
+      },
+      "properties": [
+       {
+        "id": "displayName",
+        "value": "Time to the answer"
        }
       ]
      }
@@ -812,7 +834,7 @@
    "options": {
     "sortBy": [
      {
-      "displayName": "Duration",
+      "displayName": "Time to the answer",
       "desc": true
      }
     ]
