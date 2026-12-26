@@ -47,6 +47,8 @@ REFUSED = Counter("edge_refused_total", "Requests and connections turned away", 
 # Counters start at zero, not at their first event: see the note in gate/app.py.
 for _status in ("2xx", "4xx", "5xx"):
     REQUESTS.labels(_status)
+for _handled in ("passed", "slowed"):
+    MESSAGES.labels(_handled)
 for _why in ("path", "request_rate", "origin", "connections", "message_size", "message_kind"):
     REFUSED.labels(_why)
 
@@ -86,6 +88,16 @@ HEADERS = {
 }
 SEND_ON = ("accept", "accept-language", "range", "if-none-match", "if-modified-since", "cookie")
 PASS_BACK = ("content-type", "content-length", "content-range", "accept-ranges", "cache-control", "etag", "last-modified")
+NOTICE = (HERE / "notice.html").read_text(encoding="utf-8")
+
+
+def notice(title: str, text: str, status: int, retry_s: int, reload: bool = False) -> Response:
+    """A page of our own, in the look of the application, for the times when the application is not there to answer."""
+    page = NOTICE.replace("<!--title-->", title).replace("<!--text-->", text)
+    page = page.replace("<!--refresh-->", f'<meta http-equiv="refresh" content="{retry_s}">' if reload else "")
+    return Response(page, status, {"retry-after": str(retry_s), "cache-control": "no-store"}, "text/html")
+
+
 STRIP = b'<link rel="stylesheet" href="/demo/strip.css"><script defer src="/demo/strip.js"></script></head>'
 
 
@@ -104,7 +116,7 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
     signals = Buckets(config.http_burst, config.http_per_second)
     connections = Connections(config.ws_per_source, config.ws_total)
     salt = secrets.token_bytes(16)
-    status_cache: dict[str, object] = {"at": -1e9, "value": {"mode": "unknown", "reason": None, "used_today": None}}
+    status_cache: dict[str, object] = {"at": -1e9, "value": {"mode": "unknown", "reason": None, "used_today": None, "limit_today_usd": None}}
     refreshing: set[asyncio.Task[None]] = set()
     start_page: dict[str, object] = {"at": -1e9, "body": b""}
     page_task: asyncio.Task[None] | None = None
@@ -132,7 +144,7 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
             data = reply.json() if reply.status_code == 200 else {}
         except (httpx.HTTPError, ValueError):
             data = {}
-        value = {name: data.get(name) for name in ("mode", "reason", "used_today")}
+        value = {name: data.get(name) for name in ("mode", "reason", "used_today", "limit_today_usd")}
         value["mode"] = value["mode"] or "unknown"
         if isinstance(value["used_today"], (int, float)):
             LEDGER_USED.set(value["used_today"])
@@ -190,7 +202,7 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
             return PlainTextResponse("Not found", 404)
 
         if path == "/" and (await budget())["mode"] == "paused":
-            return Response((HERE / "paused.html").read_bytes(), 503, {"retry-after": "3600", "cache-control": "no-store"}, "text/html")
+            return notice("This demo is switched off", "Its owner has paused it, so no questions are answered at the moment. Please come back later.", 503, 3600)
 
         forward = {name: request.headers[name] for name in SEND_ON if name in request.headers}
         forward |= {"host": config.public_host, "accept-encoding": "identity"}
@@ -200,7 +212,9 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
             reply = await app_http.send(app_http.build_request("GET", path, headers=forward), stream=True)
         except httpx.HTTPError as err:
             log("app_unreachable", service="edge", level="error", error=type(err).__name__)
-            return PlainTextResponse("The demo is starting or restarting. Please reload in a moment.", 503, headers={"retry-after": "5"})
+            if path == "/":
+                return notice("The demo is starting", "This takes a few seconds. The page reloads by itself.", 503, 5, reload=True)
+            return PlainTextResponse("The demo is starting. Please try again in a moment.", 503, headers={"retry-after": "5"})
         back = {name: reply.headers[name] for name in PASS_BACK if name in reply.headers}
 
         async def body():
@@ -225,7 +239,10 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
             started = time.monotonic()
             if not quiet and not (files if path.startswith(("/static/", "/demo/strip")) else requests).allow(key):
                 REFUSED.labels("request_rate").inc()
-                response: Response = PlainTextResponse("Too many requests. Please wait a moment.", 429, headers={"retry-after": "10"})
+                if path == "/":
+                    response = notice("Too many requests", "This page was opened very often from your address. It reloads by itself in ten seconds.", 429, 10, reload=True)
+                else:
+                    response = PlainTextResponse("Too many requests. Please wait a moment.", 429, headers={"retry-after": "10"})
             else:
                 response = await answer(request, path)
             seconds = time.monotonic() - started

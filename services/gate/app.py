@@ -218,7 +218,7 @@ def create_app(
 
     @app.get("/status")
     async def status() -> dict[str, Any]:
-        quiet = {"mode": "offline", "reason": "no_key" if config.offline else "ledger_unavailable", "used_today": None}
+        quiet = {"mode": "offline", "reason": "no_key" if config.offline else "ledger_unavailable", "used_today": None, "limit_today_usd": None}
         if time.monotonic() < ledger_rests_until:
             return quiet  # what the next question will get
         try:
@@ -227,7 +227,7 @@ def create_app(
             LEDGER_ERRORS.labels("read").inc()
             return quiet
         if paused:
-            return {"mode": "paused", "reason": "paused", "used_today": None}
+            return {"mode": "paused", "reason": "paused", "used_today": None, "limit_today_usd": None}
         if config.offline:
             return quiet
         reason = None
@@ -236,7 +236,7 @@ def create_app(
         elif spent.month + typical > config.monthly_limit:
             reason = Verdict.MONTH.value
         used = min(1.0, spent.day / config.daily_limit) if config.daily_limit else 1.0
-        return {"mode": "offline" if reason else "live", "reason": reason, "used_today": round(used, 3)}
+        return {"mode": "offline" if reason else "live", "reason": reason, "used_today": round(used, 3), "limit_today_usd": config.daily_limit / NANO}
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

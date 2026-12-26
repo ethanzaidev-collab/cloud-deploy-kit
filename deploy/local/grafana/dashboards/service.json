@@ -28,9 +28,19 @@
    },
    "targets": [
     {
-     "expr": "gate_spent_usd / gate_limit_usd",
-     "legendFormat": "{{period}}",
+     "expr": "max(gate_spent_usd{period=\"day\"} / gate_limit_usd{period=\"day\"})",
+     "legendFormat": "Today",
      "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": true
+    },
+    {
+     "expr": "max(gate_spent_usd{period=\"month\"} / gate_limit_usd{period=\"month\"})",
+     "legendFormat": "This month",
+     "refId": "B",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -48,21 +58,18 @@
       "mode": "absolute",
       "steps": [
        {
-        "color": "blue",
+        "color": "#2646A6",
         "value": null
        },
        {
-        "color": "orange",
+        "color": "#D9860F",
         "value": 0.8
-       },
-       {
-        "color": "red",
-        "value": 1
        }
       ]
      },
      "min": 0,
-     "max": 1
+     "max": 1,
+     "decimals": 0
     },
     "overrides": []
    },
@@ -73,12 +80,16 @@
      ]
     },
     "displayMode": "basic",
-    "orientation": "horizontal"
+    "orientation": "horizontal",
+    "text": {
+     "titleSize": 16,
+     "valueSize": 26
+    }
    }
   },
   {
    "id": 2,
-   "title": "Questions, 1 h",
+   "title": "Questions in the last hour",
    "description": "",
    "type": "stat",
    "gridPos": {
@@ -128,12 +139,15 @@
      ]
     },
     "graphMode": "none",
-    "colorMode": "value"
+    "colorMode": "value",
+    "text": {
+     "valueSize": 44
+    }
    }
   },
   {
    "id": 3,
-   "title": "Failed pages",
+   "title": "Pages that failed, 5 min",
    "description": "",
    "type": "stat",
    "gridPos": {
@@ -188,12 +202,15 @@
      ]
     },
     "graphMode": "none",
-    "colorMode": "value"
+    "colorMode": "value",
+    "text": {
+     "valueSize": 44
+    }
    }
   },
   {
    "id": 4,
-   "title": "Open visits",
+   "title": "Visitors connected",
    "description": "",
    "type": "stat",
    "gridPos": {
@@ -242,12 +259,15 @@
      ]
     },
     "graphMode": "none",
-    "colorMode": "value"
+    "colorMode": "value",
+    "text": {
+     "valueSize": 44
+    }
    }
   },
   {
    "id": 5,
-   "title": "Cost of model calls",
+   "title": "Model cost today and the hard limit",
    "description": "The booked amount can touch the limit but never cross it.",
    "type": "timeseries",
    "gridPos": {
@@ -293,9 +313,55 @@
       "showPoints": "never"
      },
      "unit": "currencyUSD",
-     "min": 0
+     "min": 0,
+     "decimals": 2
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "booked today"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2646A6"
+        }
+       },
+       {
+        "id": "custom.fillOpacity",
+        "value": 12
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "daily limit"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#D9860F"
+        }
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          8,
+          6
+         ]
+        }
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "legend": {
@@ -357,7 +423,38 @@
      "unit": "s",
      "min": 0
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "half are faster than"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2646A6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "95% are faster than"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8FA6DE"
+        }
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "legend": {
@@ -371,8 +468,8 @@
   },
   {
    "id": 7,
-   "title": "How model calls were answered",
-   "description": "Per minute.",
+   "title": "How model calls were answered, per minute",
+   "description": "One question makes two calls: the plan and the summary.",
    "type": "timeseries",
    "gridPos": {
     "x": 0,
@@ -386,9 +483,39 @@
    },
    "targets": [
     {
-     "expr": "sum by (outcome) (increase(gate_replies_total[1m]))",
-     "legendFormat": "{{outcome}}",
+     "expr": "sum(increase(gate_replies_total{outcome=\"paid\"}[1m]))",
+     "legendFormat": "by the model",
      "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": false
+    },
+    {
+     "expr": "sum(increase(gate_replies_total{outcome=~\"offline_.*budget\"}[1m]))",
+     "legendFormat": "offline, budget used up",
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": false
+    },
+    {
+     "expr": "sum(increase(gate_replies_total{outcome=~\"offline_(no_key|paused|ledger_unavailable)\"}[1m]))",
+     "legendFormat": "offline, other reasons",
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": false
+    },
+    {
+     "expr": "sum(increase(gate_replies_total{outcome=~\"refused|upstream_error\"}[1m]))",
+     "legendFormat": "failed or refused",
+     "refId": "D",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -406,9 +533,71 @@
       "fillOpacity": 0,
       "showPoints": "never"
      },
-     "min": 0
+     "min": 0,
+     "decimals": 0
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "by the model"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#2646A6"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "offline, budget used up"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#D9860F"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "offline, other reasons"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8A94A0"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "failed or refused"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#B3261E"
+        }
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "legend": {
@@ -422,8 +611,8 @@
   },
   {
    "id": 8,
-   "title": "Turned away or slowed at the edge",
-   "description": "Per minute.",
+   "title": "Turned away or slowed down, per minute",
+   "description": "Only the source that asks too much is held back.",
    "type": "timeseries",
    "gridPos": {
     "x": 12,
@@ -437,8 +626,8 @@
    },
    "targets": [
     {
-     "expr": "sum by (why) (increase(edge_refused_total[1m]))",
-     "legendFormat": "{{why}}",
+     "expr": "sum(increase(edge_refused_total{why=\"request_rate\"}[1m]))",
+     "legendFormat": "page requests over the limit",
      "refId": "A",
      "datasource": {
       "type": "prometheus",
@@ -448,8 +637,28 @@
     },
     {
      "expr": "sum(increase(edge_messages_total{handled=\"slowed\"}[1m]))",
-     "legendFormat": "messages slowed",
+     "legendFormat": "messages slowed down",
      "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": false
+    },
+    {
+     "expr": "sum(increase(edge_refused_total{why=\"connections\"}[1m]))",
+     "legendFormat": "connections over the limit",
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "instant": false
+    },
+    {
+     "expr": "sum(increase(edge_refused_total{why=~\"path|origin|message_kind|message_size\"}[1m]))",
+     "legendFormat": "not allowed at all",
+     "refId": "D",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -467,9 +676,71 @@
       "fillOpacity": 0,
       "showPoints": "never"
      },
-     "min": 0
+     "min": 0,
+     "decimals": 0
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "page requests over the limit"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#D9860F"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "messages slowed down"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8FA6DE"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "connections over the limit"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#8A94A0"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "not allowed at all"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "#B3261E"
+        }
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "legend": {
@@ -483,7 +754,7 @@
   },
   {
    "id": 9,
-   "title": "Recent questions, slowest first",
+   "title": "Slowest recent questions",
    "description": "Open one to follow it from the question to the model provider.",
    "type": "table",
    "gridPos": {
@@ -511,7 +782,32 @@
    ],
    "fieldConfig": {
     "defaults": {},
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byRegexp",
+       "options": "/Service|Name|traceService|traceName|nested/"
+      },
+      "properties": [
+       {
+        "id": "custom.hidden",
+        "value": true
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Trace ID"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 340
+       }
+      ]
+     }
+    ]
    },
    "options": {
     "sortBy": [

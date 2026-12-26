@@ -163,7 +163,7 @@ def test_paid_calls_start_again_on_the_next_day():
     gate = Gate(config(daily_limit=nano("0.03")), provider)
     while gate.ask(question())[0].headers["x-gate-mode"] == "live":
         pass
-    assert gate.status() == {"mode": "offline", "reason": "daily_budget", "used_today": pytest.approx(gate.book.spent(NOON).day / nano("0.03"), abs=1e-3)}
+    assert gate.status() == {"mode": "offline", "reason": "daily_budget", "used_today": pytest.approx(gate.book.spent(NOON).day / nano("0.03"), abs=1e-3), "limit_today_usd": 0.03}
     gate.now = NOON + timedelta(days=1)
     assert gate.ask(question())[0].headers["x-gate-mode"] == "live"
 
@@ -225,7 +225,7 @@ def test_a_ledger_that_hangs_is_waited_for_once_and_then_tried_again(monkeypatch
     assert {gate.ask(question())[0].headers["x-gate-mode"] for _ in range(5)} == {"offline"}
     assert book.asked == 1 and provider.requests == []
     book.down = False
-    assert gate.status() == {"mode": "offline", "reason": "ledger_unavailable", "used_today": None}
+    assert gate.status() == {"mode": "offline", "reason": "ledger_unavailable", "used_today": None, "limit_today_usd": None}
     now[0] += 11
     assert gate.status()["mode"] == "live"
     assert gate.ask(question())[0].headers["x-gate-mode"] == "live"
@@ -416,7 +416,7 @@ def test_the_ledger_is_found_with_only_the_region_a_container_on_aws_is_given(mo
 
 def test_the_status_reports_live_until_the_next_question_would_not_fit():
     gate = Gate(config(), Provider())
-    assert gate.status() == {"mode": "live", "reason": None, "used_today": 0.0}
+    assert gate.status() == {"mode": "live", "reason": None, "used_today": 0.0, "limit_today_usd": 1.0}
     assert gate.book.reserve("x", NANO - 1, datetime(2026, 12, 25, 13, tzinfo=UTC)) is Verdict.OK
     assert gate.status()["mode"] == "offline"
 

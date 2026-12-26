@@ -44,7 +44,7 @@ make up            # https://localhost:8290, offline, no key needed
 make down          # stops everything and deletes its volumes
 ```
 
-The certificate is made on the spot by the local proxy, so the browser will warn about it.
+The certificate is made on the spot by the local proxy, so the browser will warn about it. If parts of the page are missing right after `make up`, reload: Chrome drops all its connections when Docker creates a network.
 
 ```bash
 make up-fake       # a stand-in model provider, a budget of forty cents, and Grafana on http://localhost:8292

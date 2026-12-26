@@ -2,7 +2,7 @@
 #demo-strip {
   position: fixed; inset: 0 0 auto 0; z-index: 1000000; box-sizing: border-box; min-height: 38px; padding: 7px 20px 10px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1px 24px;
-  background: #17202a; color: #f3f5f7; font: 13.5px/1.4 system-ui, "Segoe UI", Roboto, sans-serif;
+  background: #17202a; color: #f3f5f7; font: 14.5px/1.4 "Source Sans", system-ui, "Segoe UI", Roboto, sans-serif;
 }
 #demo-strip .budget { color: #c3ccd5; font-variant-numeric: tabular-nums; }
 #demo-strip .line { position: absolute; inset: auto 0 0 0; height: 3px; background: #3a4754; }
@@ -10,7 +10,7 @@
 #demo-strip[data-mode="offline"] .budget { color: #ffd28a; }
 #demo-strip[data-mode="offline"] .line i { background: #f0a32f; }
 @media (prefers-reduced-motion: reduce) { #demo-strip .line i { transition: none; } }
-@media (max-width: 760px) { #demo-strip { padding-inline: 14px; font-size: 12.5px; } }
+@media (max-width: 760px) { #demo-strip { padding-inline: 14px; font-size: 13px; } }
 /* Streamlit fills its positioned parent, so moving the root down keeps its own layout intact.
    strip.js keeps the variable at the strip's real height, which depends on how the text wraps. */
 #root { position: absolute; inset: var(--demo-strip, 38px) 0 0 0; overflow: hidden; }

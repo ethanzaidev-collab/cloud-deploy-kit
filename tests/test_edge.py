@@ -136,7 +136,7 @@ class FakeStreamlit:
                     await ws.send_bytes(b"echo:" + data)
 
         async def status(_):
-            return JSONResponse({"mode": self.mode, "reason": None, "used_today": 0.25, "internal": "LEAK"})
+            return JSONResponse({"mode": self.mode, "reason": None, "used_today": 0.25, "limit_today_usd": 1.0, "internal": "LEAK"})
 
         return Starlette(routes=[Route("/status", status), Route("/healthz", page), WebSocketRoute("/_stcore/stream", stream), Route("/{p:path}", page, methods=["GET", "POST"])])
 
@@ -298,7 +298,7 @@ def test_pages_headers_and_methods():
             for name in ("content-security-policy", "strict-transport-security", "x-content-type-options", "x-frame-options", "referrer-policy"):
                 assert name in page.headers
             assert "server" not in page.headers
-            assert (await web.get("/demo/status")).json() == {"mode": "live", "reason": None, "used_today": 0.25, "full": False}
+            assert (await web.get("/demo/status")).json() == {"mode": "live", "reason": None, "used_today": 0.25, "limit_today_usd": 1.0, "full": False}
             health = await web.get("/_stcore/health")
             assert "Secure" in health.headers["set-cookie"]
             assert (await web.get("/readyz")).status_code == 200

@@ -173,6 +173,8 @@ def test_the_switch_turns_the_demo_off_and_on(page, browser):
         assert wait_for(lambda: view.goto(SITE).status == 503, 10)
         expect(view.get_by_role("heading", name="This demo is switched off")).to_be_visible()
         shot(view, "paused")
+        # A page that was open before changes by itself.
+        expect(page.get_by_role("heading", name="This demo is switched off")).to_be_visible(timeout=25_000)
         context.close()
     finally:
         assert "PAUSED" not in tool("resume")
@@ -258,7 +260,7 @@ def test_the_budget_runs_out_and_the_demo_goes_on(page):
     paid = json.loads(inside("gate", count).stdout)["calls"]
     assert paid >= 2
     page.reload()
-    expect(page.locator("#demo-strip")).to_contain_text("Today's model budget is used up", timeout=20_000)
+    expect(page.locator("#demo-strip")).to_contain_text("Today's $0.40 model budget is used up", timeout=20_000)
     ask(page, "Who is our best supplier?")
     expect(page.get_by_text("Today's model budget for this demo is used up.")).to_be_visible(timeout=20_000)
     shot(page, "fake-budget-used")
