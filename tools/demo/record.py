@@ -1,6 +1,6 @@
 """Record the film. It drives the real stack; the terminal in it shows the real output of real commands.
 
-    .venv/bin/python tools/demo/record.py TAKE
+    .venv/bin/python tools/demo/record.py TAKE [--last-scene]
 
 Needs docker, the tools from "make tools" and a ChatGPT sign-in of the application (see
 plan_bridge.py). The stack is set up between the scenes, with no camera running.
@@ -21,11 +21,22 @@ from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = Path(sys.argv[1])
+LAST_SCENE_ONLY = "--last-scene" in sys.argv  # build.py can put it in the place of another take's
 (OUT / "frames").mkdir(parents=True, exist_ok=True)
 SITE, BOARD = "https://localhost:8290", "http://localhost:8292/d/service?kiosk&from=now-5m&to=now"
 FAKE = [w for f in ("compose.yml", "compose.monitoring.yml", "compose.fake-provider.yml") for w in ("-f", f)]
 FILM = ["-f", "compose.yml", "-f", "compose.monitoring.yml", "-f", "tools/demo/compose.film.yml"]
-ENV = {**os.environ, "PYTHONUNBUFFERED": "1", "GATE_DAILY_LIMIT_USD": "1", "ARCHIVE_EVERY_S": "3", "FILM_KEY": secrets.token_hex(16), "GRYPE_DB_AUTO_UPDATE": "false"}
+ENV = {
+    **os.environ,
+    "PYTHONUNBUFFERED": "1",
+    "GATE_DAILY_LIMIT_USD": "1",
+    "EDGE_MESSAGE_BURST": "15",
+    "EDGE_MESSAGES_PER_SECOND": "0.2",
+    "ARCHIVE_EVERY_S": "3",
+    "APP_CPUS": "4,5",
+    "FILM_KEY": secrets.token_hex(16),
+    "GRYPE_DB_AUTO_UPDATE": "false",
+}
 BAR = 64
 LOOK = f"""
 #demo-caption{{position:fixed;bottom:0;left:0;right:0;height:{BAR}px;display:flex;align-items:center;justify-content:center;background:#17202A;color:#C5CDD6;
@@ -118,7 +129,7 @@ async def everything(camera: dict) -> None:
             await cut()
             began = time.time()
             await work
-            marks.append({"from": began, "to": time.time(), "drop": True})
+            marks.append({"from": began, "to": time.time(), "drop": True, "before": work.__name__})
 
         async def pause(seconds: float) -> None:
             await asyncio.sleep(seconds)
@@ -130,7 +141,7 @@ async def everything(camera: dict) -> None:
                 [text, kind],
             )
 
-        async def command(line: str):
+        async def command(line: str, shorten: bool = True):
             """Type it, run it, and show what it prints, as it prints it."""
             await put("$ ", "prompt")
             for letter in line:
@@ -141,8 +152,14 @@ async def everything(camera: dict) -> None:
             process = await asyncio.create_subprocess_shell(line, cwd=ROOT, env=ENV, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
 
             async def show() -> None:
+                last = time.time()
                 async for raw in process.stdout:
+                    if shorten and time.time() - last > 2.5:
+                        marks.append({"from": last + 0.4, "to": time.time() - 0.2, "command": True})
                     await put(raw.decode())
+                    last = time.time()
+                if shorten and time.time() - last > 2.5:
+                    marks.append({"from": last + 0.4, "to": time.time(), "command": True})
                 await process.wait()
                 await put("\n")
                 notes.append({"command": line, "exit": process.returncode})
@@ -165,6 +182,9 @@ async def everything(camera: dict) -> None:
             started = time.time()
             await web.wait_for_function("(n) => document.querySelectorAll('[class*=\"st-key-answer-\"]').length > n", arg=before, timeout=90_000)
             marks.append({"from": started + 0.8, "to": time.time() - 0.3})
+            if sample:
+                await web.locator('[data-testid="stVegaLiteChart"] canvas, [data-testid="stVegaLiteChart"] svg').first.wait_for(timeout=30_000)
+                await pause(0.6)
             # A reader would do the same: the page jumps to the end of an answer, so turn the wheel back.
             await web.mouse.move(740, 330)
             for _ in range(9):
@@ -175,123 +195,135 @@ async def everything(camera: dict) -> None:
             notes.append({"question": name, "seconds": round(time.time() - started, 1), "answer": text[:500]})
             return text
 
-        # --- before the film: some ordinary traffic, so that the day has a history -----------------
-        compose([*FAKE], "up", "-d", "--wait")
-        await asyncio.sleep(12)  # Chrome drops its connections while Docker sets up networks
-        subprocess.run([".venv/bin/python", "scripts/record_visit.py"], cwd=ROOT, env=ENV, check=True, capture_output=True)
-        subprocess.run(
-            [".venv/bin/python", "scripts/load_test.py", "--visitors", "3", "--flood", "0", "--seconds", "60", "--now"], cwd=ROOT, env=ENV, check=True, capture_output=True
-        )
         await shell.set_content(TERMINAL)
         await look(shell)
-        await web.goto(SITE)
-        await web.get_by_test_id("stChatInputTextArea").wait_for(timeout=60_000)
-        await look(web)
-        await web.evaluate(
-            """() => { const d = document.createElement('div'); d.id = 'demo-card';
-            d.innerHTML = '<h1>Cloud Deploy Kit</h1><p class="lead" style="margin:0">An AI app that only ran on a laptop, made ready for the cloud.</p>'; document.body.append(d); }"""
-        )
-        await web.wait_for_timeout(500)
-
-        # --- the film -----------------------------------------------------------------------------
-        await film(web)
-        await pause(3.4)
-
-        await caption(shell, "Four small images, no shell inside. <b>A serious known vulnerability stops the build</b>, unless a person has judged it.")
-        await film(shell)
-        await (await command("make scan"))
-        await pause(1.6)
-        await caption(shell, "What AWS would cost, <b>item by item, before anything is created</b>. So far it all runs on one machine, not on AWS.")
-        await clear()
-        await (await command("make cost"))
-        await pause(5.0)
-
-        await clear()
-        await caption(shell, "Now ten visitors ask questions, and <b>one source floods the site</b>.")
-        flood = await command("make flood")
-        await web.goto(BOARD)
-        await look(web)
-        await web.get_by_text("Model budget used").wait_for(timeout=20_000)
-        await caption(web, "The flood is turned away at the edge. <b>The others keep getting their answers.</b>")
-        await pause(5.0)
-        await film(web)
-        await flood
-        await caption(shell, "Thousands of requests refused, and <b>not one of the ordinary visitors</b>.")
-        await film(shell)
-        await pause(5.5)
-
-        async def nearly_used_up() -> None:
-            """The rest of the day's traffic, one call at a time, until just one more question fits."""
-            call = "import httpx; httpx.post('http://gate:8080/v1/messages', json={'model': 'claude-sonnet-5-6', 'max_tokens': %d, 'messages': [{'role': 'user', 'content': 'Question: Revenue by sales channel'}]}, headers={'x-visitor': '%010x'}, timeout=20)"
-            number = 0
-            while (booked := spent()) < 0.9512:
-                subprocess.run(
-                    ["docker", "exec", "cloud-deploy-kit-edge", "python", "-c", call % (256 if booked < 0.94 else 64, number // 12 + 1)], check=True, capture_output=True
-                )
-                number += 1
-            print("booked before the live questions:", spent())
-            compose(FILM, "up", "-d", "--wait", "gate")
-            gateway = subprocess.run(
-                ["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], capture_output=True, text=True, check=True
-            ).stdout.strip()
-            camera["bridge"] = subprocess.Popen(
-                [".venv/bin/python", "tools/demo/plan_bridge.py", gateway, "8293", "8"],
-                cwd=ROOT,
-                env={**ENV, "PYTHONPATH": ".app"},
-                stdout=(OUT / "bridge.log").open("w"),
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
+        if not LAST_SCENE_ONLY:
+            # --- before the film: some ordinary traffic, so that the day has a history -----------------
+            compose([*FAKE], "up", "-d", "--wait")
+            await asyncio.sleep(12)  # Chrome drops its connections while Docker sets up networks
+            subprocess.run([".venv/bin/python", "scripts/record_visit.py"], cwd=ROOT, env=ENV, check=True, capture_output=True)
+            subprocess.run(
+                [".venv/bin/python", "scripts/load_test.py", "--visitors", "3", "--flood", "0", "--seconds", "60", "--now"], cwd=ROOT, env=ENV, check=True, capture_output=True
             )
-            await asyncio.sleep(12)
             await web.goto(SITE)
-            await web.get_by_role("button", name="Show monthly revenue for 2025").wait_for(timeout=60_000)
+            await web.get_by_test_id("stChatInputTextArea").wait_for(timeout=60_000)
             await look(web)
-            await caption(web, "Most of today's dollar is spent. <b>Before each call, the gate books the most it can cost.</b>")
-            await web.wait_for_timeout(1500)
+            await web.evaluate(
+                """() => { const d = document.createElement('div'); d.id = 'demo-card';
+                d.innerHTML = '<h1>Cloud Deploy Kit</h1><p class="lead" style="margin:0">An AI app that only ran on a laptop, made ready for the cloud.</p>'; document.body.append(d); }"""
+            )
+            await web.wait_for_timeout(500)
 
-        await off_camera(nearly_used_up())
-        await film(web)
-        await pause(3.2)
-        await ask("Show monthly revenue for 2025")
-        await web.wait_for_function("() => document.querySelector('#demo-strip').dataset.mode === 'offline'", timeout=20_000)
-        await pause(1.5)
-        await caption(web, "The next call might go over the limit, <b>so it is not made</b>. The visitor gets an honest no, and when to come back.")
-        await web.get_by_role("button", name="New conversation").click()
-        await pause(1.0)
-        await ask("Who is our best supplier?", sample=False)
-        await pause(4.5)
+            # --- the film -----------------------------------------------------------------------------
+            await film(web)
+            await pause(3.4)
 
-        await caption(shell, "The owner has been told.")
-        await clear()
-        await film(shell)
-        await (await command("make alerts"))
-        await pause(3.0)
+            await caption(shell, "Four small images, no shell inside. <b>A serious known vulnerability stops the build</b>, unless a person has judged it.")
+            await film(shell)
+            await (await command("make scan"))
+            await pause(1.6)
+            await caption(shell, "What AWS would cost, <b>item by item, before anything is created</b>. So far it all runs on one machine, not on AWS.")
+            await clear()
+            await (await command("make cost"))
+            await pause(5.0)
 
-        async def board() -> None:
-            camera["bridge"].terminate()
-            await web.goto(BOARD.replace("now-5m", "now-15m"))
+            await clear()
+            await caption(shell, "Now ten visitors ask questions, and <b>one source floods the site</b>.")
+            flood = await command("make flood", shorten=False)
+            await web.goto(BOARD)
             await look(web)
             await web.get_by_text("Model budget used").wait_for(timeout=20_000)
-            await caption(web, "The booked cost comes close to the limit. <b>It cannot cross it.</b>")
-            await web.wait_for_timeout(5000)
+            await caption(web, "The flood is turned away at the edge. <b>The others keep getting their answers.</b>")
+            await pause(5.0)
+            await film(web)
+            await pause(14.0)
+            waited = time.time()
+            await flood
+            marks.append({"from": waited, "to": time.time(), "command": True})
+            flooded = json.loads((ROOT / "build/load/results.json").read_text())["runs"][-1]
+            print(flooded)
+            if flooded["flood_refused"] < 2000 or flooded["visitor_refused"] or flooded["failed"] or flooded["answered"] < 10:
+                raise SystemExit("the next caption would not be true: this take is no good")
+            await caption(shell, "Thousands of requests refused, and <b>not one of the ordinary visitors</b>.")
+            await film(shell)
+            await pause(5.5)
 
-        await off_camera(board())
-        await film(web)
-        await pause(3.5)
-        await web.mouse.move(640, 400)
-        for _ in range(9):
-            await web.mouse.wheel(0, 60)
-            await pause(0.05)
-        link = web.locator('a[href*="/d/question"]').first
-        await link.wait_for(timeout=15_000)
-        await caption(web, "Any question can be followed, <b>from the click to the model provider and back</b>.")
-        await pause(1.8)
-        await cut()
-        await link.click()
-        await web.get_by_text("model provider").first.wait_for(timeout=20_000)
-        await web.wait_for_timeout(1200)
-        await film(web)
-        await pause(5.0)
+            async def nearly_used_up() -> None:
+                """The rest of the day's traffic, one call at a time, until just one more question fits."""
+                call = "import httpx; httpx.post('http://gate:8080/v1/messages', json={'model': 'claude-sonnet-5-6', 'max_tokens': %d, 'messages': [{'role': 'user', 'content': 'Question: Revenue by sales channel'}]}, headers={'x-visitor': '%010x'}, timeout=20)"
+                number = 0
+                while (booked := spent()) < 0.9512:
+                    subprocess.run(
+                        ["docker", "exec", "cloud-deploy-kit-edge", "python", "-c", call % (2048 if booked < 0.94 else 64, number // 12 + 1)], check=True, capture_output=True
+                    )
+                    number += 1
+                print("booked before the live questions:", spent())
+                compose(FILM, "up", "-d", "--wait", "gate")
+                gateway = subprocess.run(
+                    ["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], capture_output=True, text=True, check=True
+                ).stdout.strip()
+                camera["bridge"] = subprocess.Popen(
+                    [".venv/bin/python", "tools/demo/plan_bridge.py", gateway, "8293", "8"],
+                    cwd=ROOT,
+                    env={**ENV, "PYTHONPATH": ".app"},
+                    stdout=(OUT / "bridge.log").open("w"),
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+                await asyncio.sleep(12)
+                await web.goto(SITE)
+                await web.get_by_role("button", name="Show monthly revenue for 2025").wait_for(timeout=60_000)
+                await look(web)
+                await caption(web, "Most of today's dollar is spent. <b>Before each call, the gate books the most it can cost.</b>")
+                await web.wait_for_timeout(1500)
+
+            await off_camera(nearly_used_up())
+            await film(web)
+            await pause(3.2)
+            await ask("Show monthly revenue for 2025")
+            await web.wait_for_function("() => document.querySelector('#demo-strip').dataset.mode === 'offline'", timeout=20_000)
+            await pause(1.5)
+            await caption(web, "The next call might go over the limit, <b>so it is not made</b>. The visitor gets an honest no, and when to come back.")
+            await web.get_by_role("button", name="New conversation").click()
+            await web.wait_for_function("() => !document.querySelector('[class*=\"st-key-answer-\"]')", timeout=30_000)
+            await web.get_by_role("button", name="Revenue by sales channel").wait_for(timeout=30_000)
+            await pause(0.8)
+            await ask("Who is our best supplier?", sample=False)
+            await pause(4.5)
+
+            await caption(shell, "The owner has been told.")
+            await clear()
+            await film(shell)
+            await (await command("make alerts"))
+            await pause(3.0)
+
+            async def board() -> None:
+                camera["bridge"].terminate()
+                await web.goto(BOARD.replace("now-5m", "now-15m"))
+                await look(web)
+                await web.get_by_text("Model budget used").wait_for(timeout=20_000)
+                await caption(web, "The booked cost comes close to the limit. <b>It cannot cross it.</b>")
+                await web.wait_for_timeout(5000)
+
+            await off_camera(board())
+            await film(web)
+            await pause(3.5)
+            await web.mouse.move(640, 400)
+            for _ in range(9):
+                await web.mouse.wheel(0, 60)
+                await pause(0.05)
+            said = subprocess.run(["docker", "logs", "cloud-deploy-kit-gate"], capture_output=True, text=True, check=True).stdout
+            asked = [line for line in map(json.loads, said.splitlines()) if line["event"] == "answered"][-1]["trace"]  # the question a moment ago
+            link = web.locator(f'a[href*="{asked}"]').first
+            await link.wait_for(timeout=15_000)
+            await caption(web, "Any question can be followed, <b>from the click to the model provider and back</b>.")
+            await pause(1.8)
+            await cut()
+            await link.click()
+            await web.get_by_text("model provider").first.wait_for(timeout=20_000)
+            await web.wait_for_timeout(1200)
+            await film(web)
+            await pause(5.0)
 
         async def ready_for_drills() -> None:
             ENV.update(GATE_DAILY_LIMIT_USD="5", GATE_VISITOR_PERCENT="100")
@@ -300,9 +332,9 @@ async def everything(camera: dict) -> None:
             await clear()
 
         await off_camera(ready_for_drills())
-        await caption(shell, "Now break it, and time it. First <b>the application crashes</b>. Then <b>the ledger with the money is lost</b>.")
+        await caption(shell, "Now break it, and time it. First <b>the cost gate crashes</b>. Then <b>its ledger is lost</b>, and comes back from an export.")
         await film(shell)
-        await (await command('python scripts/drills.py "application crashes" "ledger is lost"'.replace("python", ".venv/bin/python")))
+        await (await command('python scripts/drills.py "gate crashes" "ledger is lost"'.replace("python", ".venv/bin/python")))
         await pause(4.5)
 
         async def last_card() -> None:
@@ -318,7 +350,7 @@ async def everything(camera: dict) -> None:
                     <li class="open">Infrastructure code for AWS, checked but not yet run there</li></ul>
                 <p class="link">github.com/ethanzaidev-collab/cloud-deploy-kit</p>
                 <p class="small">Recorded on one machine, on synthetic data. The question in the browser was answered by GPT-6.2 Sol through a ChatGPT plan; its tokens are
-                counted at the API price of Claude Sonnet 5.6. The load test and the drills used a stand-in for the model. Waiting for the model was shortened.</p>`;
+                counted at the API price of Claude Sonnet 5.6. The load test and the drills used a stand-in for the model. The machine was busy with other work. Waiting for the model and for long commands was shortened.</p>`;
                 document.body.append(d); }"""
             )
             await web.wait_for_timeout(700)
