@@ -22,6 +22,20 @@ Measured on 2026-12-26 on one machine (AMD Ryzen 9 7950X, 32 threads, 60 GB), wi
 
 "Site not ready" is the time in which a load balancer would have sent nobody here. The page itself stays up longer, because the edge keeps a copy for thirty seconds; it then connects by itself. "Repaired in" is the time until the broken part worked again, counted from the moment of the repair where a person has to do it.
 
+### The same drills on a busy machine
+
+The table is from a quiet machine, before the application was held to two processors (see below). Later the same day another program kept about 28 of the 32 threads busy, and two drills were repeated:
+
+| Run | Application crashes: not ready | Gate crashes: not ready | Gate repaired in |
+|---|---|---|---|
+| Application on two processors, first | 2.5 s | never | 3.4 s |
+| Application on two processors, second | 1.7 s | never | 3.1 s |
+| Application on all processors, first | 19.4 s | never | 4.2 s |
+| Application on all processors, second | 2.1 s | never | 5.3 s |
+| While the film was recorded | 20.7 s | 16.9 s | 3.0 s |
+
+In the film the lost ledger was back after 13.4 seconds, not 2.6. "Not ready" ends with the last late answer to the readiness check, so one answer that takes longer than a second, long after the container is back, makes the figure long. The drills stop and restart what they say they do on either machine; how long it takes depends on what else runs there.
+
 What the drills changed:
 
 - With a ledger that hung, a question took 18.7 seconds before the visitor got an offline answer. The gate now waits for it once and then leaves it alone for ten seconds.
@@ -65,6 +79,8 @@ What the load test changed:
 
 - **Page requests** are answered from the edge's memory. Before that, one visitor who flooded the site made the others wait 21 seconds for the page (median), and only 10 questions were answered in a minute.
 - **The allowance per visitor** is 15 questions at once and then one every five seconds. It was 30, and then one every two seconds, which one visitor could use to keep the application busy.
+- **The page in the edge's memory** is now renewed every five seconds, asked for or not. It used to be renewed only when somebody came, so after a quiet time the first crowd found it too old and queued for a busy application, for 20 seconds in one recording.
+- **The application is held to two processors** on this machine (`APP_CPUS`). With all 32 to choose from while other programs were busy, half of the answers took 15.0 seconds or more; on two they took 2.4. Its libraries start as many threads as they see processors, and these get in each other's way.
 - **Health checks on AWS** give a slow task two minutes. They had given it 30 seconds. Under load the application's answer to a health check took longer than the check allowed, so AWS could have replaced the only task, with every visit in it, exactly when most people were there.
 
-Limits of this test: the half processor is split into 0.4 for the application and 0.1 for the edge, because Docker Compose cannot share one limit between containers. That is stricter than AWS. On the other hand a processor of this machine is probably faster than one of AWS's. Other programs run on the machine; a run is thrown away and repeated when more than eight of its 32 processors were busy.
+Limits of this test: the table is from before the application was held to two processors and before the page was renewed in the background; it was not measured again, because the machine has not been quiet since. the half processor is split into 0.4 for the application and 0.1 for the edge, because Docker Compose cannot share one limit between containers. That is stricter than AWS. On the other hand a processor of this machine is probably faster than one of AWS's. Other programs run on the machine; a run is thrown away and repeated when more than eight of its 32 processors were busy.

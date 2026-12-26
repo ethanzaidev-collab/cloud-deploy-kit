@@ -169,14 +169,24 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
             raise httpx.HTTPError("this is not the start page")
         start_page.update(at=time.monotonic(), body=reply.content.replace(b"</head>", STRIP))
 
-    async def current_start_page() -> bytes:
-        """The same for everybody, so page requests do not have to reach the application, nor wait for it when it is busy."""
+    def page_age() -> float:
+        """Seconds since the start page was fetched. When it is getting old, a new one is on its way."""
         nonlocal page_task
         age = time.monotonic() - float(start_page["at"])  # type: ignore[arg-type]
         if age > 5 and (page_task is None or page_task.done()):
             page_task = asyncio.create_task(load_start_page())
             page_task.add_done_callback(lambda task: task.cancelled() or task.exception())
-        if age > 30 and page_task is not None:
+        return age
+
+    async def keep_page_fresh() -> None:
+        """Also while nobody asks. Otherwise the first crowd after a quiet minute would wait for the application."""
+        while True:
+            await asyncio.sleep(config.page_every_s)
+            page_age()
+
+    async def current_start_page() -> bytes:
+        """The same for everybody, so page requests do not have to reach the application, nor wait for it when it is busy."""
+        if page_age() > 30 and page_task is not None:
             await asyncio.shield(page_task)
         return start_page["body"]  # type: ignore[return-value]
 
@@ -371,7 +381,9 @@ def create_app(config: Config, transport: httpx.AsyncBaseTransport | None = None
     @asynccontextmanager
     async def lifespan(_: Starlette):
         log("started", service="edge", origin=config.public_origin)
+        fresh = asyncio.create_task(keep_page_fresh())
         yield
+        fresh.cancel()
         await app_http.aclose()
         await gate_http.aclose()
 

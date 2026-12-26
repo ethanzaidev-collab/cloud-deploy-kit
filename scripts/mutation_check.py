@@ -66,7 +66,8 @@ MUTANTS = [
     ("every call waits for a ledger that hangs", "gate/app.py", "if time.monotonic() < ledger_rests_until:", "if False:"),
     ("every message waits for a slow gate", "edge/app.py", "if age > 10 and refreshing:", "if refreshing:"),
     ("every page request reaches the application", "edge/app.py", "if age > 5 and (page_task", "if age > -1 and (page_task"),
-    ("a busy application holds up the page", "edge/app.py", "if age > 30 and page_task is not None:", "if page_task is not None:"),
+    ("a busy application holds up the page", "edge/app.py", "if page_age() > 30 and page_task is not None:", "if page_age() > -1 and page_task is not None:"),
+    ("the page grows old while nobody asks", "edge/app.py", "        fresh = asyncio.create_task(keep_page_fresh())\n        yield\n        fresh.cancel()\n", "        yield\n"),
     ("an open page uses up the allowance for questions", "edge/app.py", "(signals if is_cheap(data) else messages).delay(key)", "messages.delay(key)"),
 ]
 

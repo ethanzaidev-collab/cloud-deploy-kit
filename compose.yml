@@ -65,7 +65,7 @@ services:
     container_name: cloud-deploy-kit-app
     mem_limit: 768m
     pids_limit: 400
-    cpuset: "0,1"  # as in the cloud, where the libraries inside see one or two processors, not all of this machine's
+    cpuset: "${APP_CPUS:-0,1}"  # as in the cloud, where the libraries inside see one or two processors, not all of this machine's
     tmpfs: ["/tmp:size=64m,mode=1777"]
     volumes: ["audit:/var/audit"]
     networks: [inside]

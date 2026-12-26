@@ -35,6 +35,7 @@ class Config:
     messages_per_second: float = 0.2
     max_message: int = 65_536
     idle_s: float = 900.0
+    page_every_s: float = 5.0
 
     def __post_init__(self) -> None:
         parts = urlsplit(self.public_origin)

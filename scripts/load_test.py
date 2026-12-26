@@ -97,7 +97,7 @@ def main() -> None:
     limits = json.loads(docker("inspect", *(f"cloud-deploy-kit-{n}" for n in WATCHED)))
     size = {n: {"cpus": c["HostConfig"]["NanoCpus"] / 1e9 or None, "memory_mib": c["HostConfig"]["Memory"] // 2**20} for n, c in zip(WATCHED, limits, strict=True)}
     report = {"at": time.strftime("%Y-%m-%d"), "machine": processor[1] if processor else platform.processor(), "limits": size, "runs": []}
-    print(f"{report['machine']}; processors for each: " + ", ".join(f"{n} {v['cpus'] or 'not limited'}" for n, v in size.items()))
+    print(f"{report['machine']}; processors: " + (", ".join(f"{n} {v['cpus']}" for n, v in size.items() if v["cpus"]) or "not limited"))
     print("median / 95%         page (ms)     ready (s)    answer (s)   answered  failed  turned away", flush=True)
     for visitors, flood in [*((n, False) for n in chosen.visitors), *([(chosen.flood, True)] if chosen.flood else [])]:
         for _ in range(20):

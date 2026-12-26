@@ -514,3 +514,21 @@ def test_a_busy_application_does_not_hold_up_the_page_but_a_dead_one_is_noticed(
             assert (await web.get("/")).status_code == 503
 
     asyncio.run(run())
+
+
+def test_the_first_crowd_after_a_quiet_time_does_not_wait_for_a_busy_application(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr("edge.app.time", type("T", (), {"monotonic": staticmethod(lambda: now[0])}))
+
+    async def run():
+        async with stack(page_every_s=0.05) as (inner, port), httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as web:
+            for _ in range(10):  # a hundred seconds in which nobody asks
+                now[0] += 10
+                await asyncio.sleep(0.12)
+            inner.page_delay = 2.0
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            assert (await web.get("/")).status_code == 200
+            assert loop.time() - began < 0.5
+
+    asyncio.run(run())
