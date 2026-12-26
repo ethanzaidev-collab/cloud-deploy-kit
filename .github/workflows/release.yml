@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - run: make build tools scan
       - name: Pack the scanned images
-        run: docker save $(for part in app edge archive gate; do echo "cloud-deploy-kit-$part:local"; done) | gzip > images.tar.gz
+        run: docker save cloud-deploy-kit-{app,edge,archive,gate}:local | gzip > images.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-images
