@@ -1,6 +1,6 @@
-# Upwork portfolio entry
+# Portfolio entry
 
-The fields fit the limits of Upwork's portfolio form that the entry of [Ask Your Database](https://github.com/ethanzaidev-collab/ask-your-database) noted on 25 December 2026: title 70 characters, role 100, description 600, five skills. The figures are those in the README. Change both together.
+The fields are kept within the limits of a typical portfolio form: title 70 characters, role 100, description 600, five skills. The figures are those in the README. Change both together.
 
 ## Title
 
